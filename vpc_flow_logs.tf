@@ -1,3 +1,4 @@
+
 resource "aws_iam_role" "vpc_flow_logs" {
   count = var.enable_vpc_flow_logs ? 1 : 0
   name  = "${var.project_name}-vpc-flow-logs-role"
@@ -10,6 +11,14 @@ resource "aws_iam_role" "vpc_flow_logs" {
         Service = "vpc-flow-logs.amazonaws.com"
       }
       Action = "sts:AssumeRole"
+      Condition = {
+        StringEquals = {
+          "aws:SourceAccount" = local.account_id
+        }
+        ArnLike = {
+          "aws:SourceArn" = "arn:${local.partition}:ec2:${var.aws_region}:${local.account_id}:vpc-flow-log/*"
+        }
+      }
     }]
   })
 }
@@ -26,7 +35,6 @@ resource "aws_iam_role_policy" "vpc_flow_logs" {
       Action = [
         "logs:CreateLogStream",
         "logs:PutLogEvents",
-        "logs:DescribeLogGroups",
         "logs:DescribeLogStreams"
       ]
       Resource = "${aws_cloudwatch_log_group.vpc_flow[0].arn}:*"
@@ -36,7 +44,7 @@ resource "aws_iam_role_policy" "vpc_flow_logs" {
 
 resource "aws_flow_log" "vpc" {
   count                = var.enable_vpc_flow_logs ? 1 : 0
-  vpc_id               = var.vpc_id
+  vpc_id               = aws_vpc.main.id
   traffic_type         = "ALL"
   log_destination_type = "cloud-watch-logs"
   log_destination      = aws_cloudwatch_log_group.vpc_flow[0].arn

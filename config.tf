@@ -1,6 +1,6 @@
 resource "aws_iam_role" "config" {
   count = var.enable_aws_config ? 1 : 0
-  name = "${var.project_name}-config-role"
+  name  = "${var.project_name}-config-role"
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
@@ -10,6 +10,11 @@ resource "aws_iam_role" "config" {
         Service = "config.amazonaws.com"
       }
       Action = "sts:AssumeRole"
+      Condition = {
+        StringEquals = {
+          "aws:SourceAccount" = local.account_id
+        }
+      }
     }]
   })
 }

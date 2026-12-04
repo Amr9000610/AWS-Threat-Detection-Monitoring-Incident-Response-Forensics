@@ -1,3 +1,4 @@
+
 # ============================================================
 # WEEK 3 - Cloud Incident Response & Forensics
 # Owner: Mostafa
@@ -8,15 +9,14 @@
 # Data Sources & Locals
 # ------------------------------------------------------------
 
-# Use var.vpc_id if provided in terraform.tfvars; otherwise fall back to the default VPC.
-data "aws_vpc" "week3_default" {
-  count   = var.vpc_id == "" && !var.enable_week3_lab_ec2 ? 1 : 0
-  default = true
-}
-
+# Validate a custom subnet when either optional EC2 instance is enabled.
 data "aws_subnet" "week3_target" {
-  count = var.enable_week3_lab_ec2 ? 1 : 0
-  id    = var.week3_subnet_id
+  count = (
+    var.enable_week3_lab_ec2 ||
+    var.enable_week3_forensic_workstation
+  ) && var.week3_subnet_id != "" ? 1 : 0
+
+  id = var.week3_subnet_id
 }
 
 data "aws_ami" "week3_al2023" {
@@ -40,24 +40,36 @@ data "aws_ami" "week3_al2023" {
 }
 
 locals {
-  week3_vpc_id = var.vpc_id != "" ? var.vpc_id : (
-    var.enable_week3_lab_ec2 ? data.aws_subnet.week3_target[0].vpc_id : data.aws_vpc.week3_default[0].id
+  week3_vpc_id = aws_vpc.main.id
+
+  week3_subnet_id = (
+    var.week3_subnet_id != ""
+    ? var.week3_subnet_id
+    : aws_subnet.private[0].id
   )
-  week3_subnet_id            = var.week3_subnet_id
+
   week3_evidence_bucket_name = "${var.project_name}-ir-evidence-${local.suffix}"
   week3_sim_s3_bucket_name   = "${var.project_name}-ir-sim-public-${local.suffix}"
 }
 
 # ------------------------------------------------------------
-# 1. Network Containment Resources (EC2 Isolation & Quarantine)
+# 1. Network Containment Resources
 # ------------------------------------------------------------
 
-# Normal Lab SG for the test EC2 instance (HTTPS outbound only for SSM - no SSH exposed).
+# Normal Lab SG for the simulated compromised EC2 instance.
 resource "aws_security_group" "week3_lab_ec2" {
   name                   = "${var.project_name}-ir-lab-ec2-sg"
   description            = "Lab SG for simulated compromised EC2 instance (SSM outbound only)"
   vpc_id                 = local.week3_vpc_id
   revoke_rules_on_delete = true
+
+  egress {
+    description = "Allow outbound HTTPS for AWS SSM Agent"
+    from_port   = 443
+    to_port     = 443
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
 
   tags = {
     Name        = "${var.project_name}-ir-lab-ec2-sg"
@@ -68,22 +80,13 @@ resource "aws_security_group" "week3_lab_ec2" {
   }
 }
 
-resource "aws_vpc_security_group_egress_rule" "week3_lab_ec2_https" {
-  security_group_id = aws_security_group.week3_lab_ec2.id
-  description       = "Allow outbound HTTPS for AWS SSM Agent"
-  cidr_ipv4         = "0.0.0.0/0"
-  from_port         = 443
-  to_port           = 443
-  ip_protocol       = "tcp"
-}
-
-# Forensic Isolation SG: Intentionally NO ingress and NO egress rules.
-# Swapping a compromised EC2 instance to this SG isolates it without losing volatile memory.
+# Isolation SG: intentionally no ingress or egress rules.
 resource "aws_security_group" "week3_ir_isolation" {
   name                   = "${var.project_name}-ir-isolation-sg"
-  description            = "Quarantine SG for compromised EC2 instances - blocks all inbound and outbound traffic"
+  description            = "Quarantine SG for compromised EC2 instances"
   vpc_id                 = local.week3_vpc_id
   revoke_rules_on_delete = true
+  egress                 = []
 
   tags = {
     Name        = "${var.project_name}-ir-isolation-sg"
@@ -94,12 +97,20 @@ resource "aws_security_group" "week3_ir_isolation" {
   }
 }
 
-# Forensic Workstation SG: Outbound HTTPS only for SSM and S3 evidence upload.
+# Forensic Workstation SG: outbound HTTPS only.
 resource "aws_security_group" "week3_forensic_workstation" {
   name                   = "${var.project_name}-ir-forensic-workstation-sg"
-  description            = "Restricted SG for forensic workstation - outbound HTTPS only for SSM and S3"
+  description            = "Restricted SG for forensic workstation - outbound HTTPS only"
   vpc_id                 = local.week3_vpc_id
   revoke_rules_on_delete = true
+
+  egress {
+    description = "Allow outbound HTTPS for SSM and S3 evidence preservation"
+    from_port   = 443
+    to_port     = 443
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
 
   tags = {
     Name        = "${var.project_name}-ir-forensic-workstation-sg"
@@ -110,18 +121,8 @@ resource "aws_security_group" "week3_forensic_workstation" {
   }
 }
 
-resource "aws_vpc_security_group_egress_rule" "week3_forensic_workstation_https" {
-  security_group_id = aws_security_group.week3_forensic_workstation.id
-  description       = "Allow outbound HTTPS for AWS SSM Session Manager and S3 evidence preservation"
-  cidr_ipv4         = "0.0.0.0/0"
-  from_port         = 443
-  to_port           = 443
-  ip_protocol       = "tcp"
-}
-
-# Emergency Quarantine Network ACL (Stateless Subnet-Level Containment).
-# Intentionally NOT associated with a subnet: associate it manually during an incident
-# only after confirming the affected subnet, because an association impacts every resource in it.
+# Emergency Quarantine Network ACL.
+# Not associated automatically with any subnet.
 resource "aws_network_acl" "week3_quarantine" {
   vpc_id = local.week3_vpc_id
 
@@ -157,14 +158,21 @@ resource "aws_network_acl_rule" "week3_quarantine_deny_egress" {
 # ------------------------------------------------------------
 
 variable "enable_week3_lab_ec2" {
-  description = "Opt in to creating the billable Week 3 EC2 lab instance. Keep false for cost-controlled review."
+  description = "Opt in to creating the billable Week 3 EC2 lab instance."
+  type        = bool
+  default     = false
+}
+
+# New switch for the Forensic Workstation.
+variable "enable_week3_forensic_workstation" {
+  description = "Opt in to creating the billable forensic workstation EC2 instance."
   type        = bool
   default     = false
 }
 
 resource "aws_iam_role" "week3_lab_ec2" {
   count = var.enable_week3_lab_ec2 ? 1 : 0
-  name = "${var.project_name}-ir-lab-ec2-role"
+  name  = "${var.project_name}-ir-lab-ec2-role"
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
@@ -189,18 +197,21 @@ resource "aws_iam_instance_profile" "week3_lab_ec2" {
 }
 
 resource "aws_instance" "week3_lab_target" {
-  count                  = var.enable_week3_lab_ec2 ? 1 : 0
-  ami                    = data.aws_ami.week3_al2023.id
-  instance_type          = "t3.micro"
-  subnet_id              = local.week3_subnet_id
-  vpc_security_group_ids = [aws_security_group.week3_lab_ec2.id]
-  iam_instance_profile   = aws_iam_instance_profile.week3_lab_ec2[0].name
+  count                       = var.enable_week3_lab_ec2 ? 1 : 0
+  ami                         = data.aws_ami.week3_al2023.id
+  instance_type               = "t3.micro"
+  subnet_id                   = local.week3_subnet_id
+  vpc_security_group_ids      = [aws_security_group.week3_lab_ec2.id]
+  iam_instance_profile        = aws_iam_instance_profile.week3_lab_ec2[0].name
   associate_public_ip_address = false
 
   lifecycle {
     precondition {
-      condition     = data.aws_subnet.week3_target[0].vpc_id == local.week3_vpc_id
-      error_message = "week3_subnet_id must belong to the VPC selected by vpc_id."
+      condition = var.week3_subnet_id == "" ? true : (
+        data.aws_subnet.week3_target[0].vpc_id == local.week3_vpc_id &&
+        !data.aws_subnet.week3_target[0].map_public_ip_on_launch
+      )
+      error_message = "week3_subnet_id must be a private subnet in the VPC created by this module."
     }
   }
 
@@ -217,6 +228,11 @@ resource "aws_instance" "week3_lab_target" {
     delete_on_termination = true
   }
 
+  depends_on = [
+    aws_iam_role_policy_attachment.week3_lab_ec2_ssm,
+    aws_route.private_nat
+  ]
+
   tags = {
     Name        = "${var.project_name}-ir-lab-ec2"
     Environment = var.environment
@@ -230,8 +246,6 @@ resource "aws_instance" "week3_lab_target" {
 # 3. Scenario 2: Exposed Access Keys Simulation & IAM Containment
 # ------------------------------------------------------------
 
-# Dedicated lab IAM user for simulating key exposure, revocation, and rotation.
-# Access keys are intentionally NOT created in Terraform to avoid storing secrets in state.
 resource "aws_iam_user" "week3_sim_user" {
   name = "${var.project_name}-ir-lab-user"
   path = "/ir-lab/"
@@ -262,10 +276,9 @@ resource "aws_iam_user_policy" "week3_sim_user_minimal" {
   })
 }
 
-# Explicit Deny-All policy to attach immediately to compromised IAM identities.
 resource "aws_iam_policy" "week3_ir_quarantine_deny" {
   name        = "${var.project_name}-ir-quarantine-deny-all"
-  description = "Explicit Deny-All policy for immediate containment of compromised IAM identities"
+  description = "Explicit Deny-All policy for compromised IAM identities"
 
   policy = jsonencode({
     Version = "2012-10-17"
@@ -289,7 +302,7 @@ resource "aws_iam_policy" "week3_ir_quarantine_deny" {
 }
 
 # ------------------------------------------------------------
-# 4. Scenario 3: Public S3 Bucket Simulation (Safe Baseline + Logging)
+# 4. Scenario 3: Public S3 Bucket Simulation
 # ------------------------------------------------------------
 
 resource "aws_s3_bucket" "week3_sim_public" {
@@ -324,7 +337,6 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "week3_sim_public"
   }
 }
 
-# Reuse Week 1 S3 access log bucket to capture access evidence for the lab bucket.
 resource "aws_s3_bucket_logging" "week3_sim_public" {
   count         = var.enable_s3_server_access_logging ? 1 : 0
   bucket        = aws_s3_bucket.week3_sim_public.id
@@ -337,7 +349,7 @@ resource "aws_s3_bucket_logging" "week3_sim_public" {
 }
 
 # ------------------------------------------------------------
-# 5. Forensics & Chain of Custody (Evidence Bucket & Role)
+# 5. Forensics & Chain of Custody
 # ------------------------------------------------------------
 
 resource "aws_s3_bucket" "week3_forensic_evidence" {
@@ -380,7 +392,7 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "week3_forensic_ev
   }
 }
 
-# Forensic Investigator IAM Role (Least Privilege for EBS Snapshots & Evidence Upload).
+# Forensic Investigator IAM Role.
 resource "aws_iam_role" "week3_forensic_investigator" {
   name = "${var.project_name}-ir-forensic-role"
 
@@ -441,17 +453,79 @@ resource "aws_iam_role_policy" "week3_forensic_investigator" {
 }
 
 # ------------------------------------------------------------
+# 6. Forensic Workstation EC2 Instance (NEW)
+# ------------------------------------------------------------
+
+resource "aws_instance" "week3_forensic_workstation" {
+  count = var.enable_week3_forensic_workstation ? 1 : 0
+
+  ami           = data.aws_ami.week3_al2023.id
+  instance_type = "t3.medium"
+  subnet_id     = local.week3_subnet_id
+  vpc_security_group_ids = [
+    aws_security_group.week3_forensic_workstation.id
+  ]
+
+  iam_instance_profile = aws_iam_instance_profile.week3_forensic_investigator.name
+
+  associate_public_ip_address = false
+
+  depends_on = [
+    aws_iam_role_policy_attachment.week3_forensic_investigator_ssm,
+    aws_route.private_nat
+  ]
+
+  lifecycle {
+    precondition {
+      condition = var.week3_subnet_id == "" ? true : (
+        data.aws_subnet.week3_target[0].vpc_id == local.week3_vpc_id &&
+        !data.aws_subnet.week3_target[0].map_public_ip_on_launch
+      )
+      error_message = "week3_subnet_id must be a private subnet in the VPC created by this module."
+    }
+  }
+
+  metadata_options {
+    http_endpoint               = "enabled"
+    http_tokens                 = "required"
+    http_put_response_hop_limit = 1
+  }
+
+  root_block_device {
+    volume_type           = "gp3"
+    volume_size           = 20
+    encrypted             = true
+    delete_on_termination = true
+  }
+
+  tags = {
+    Name        = "${var.project_name}-forensic-workstation"
+    Environment = var.environment
+    Week        = "week-3"
+    Owner       = "mostafa"
+    Purpose     = "forensic-investigation"
+  }
+}
+
+# ------------------------------------------------------------
 # Outputs (For Week 3 Playbooks & Week 4 SOAR Automation)
 # ------------------------------------------------------------
 
 output "week3_target_vpc_id" {
-  description = "VPC ID where Week 3 incident response resources are deployed."
+  description = "VPC ID where Week 3 resources are deployed."
   value       = local.week3_vpc_id
 }
 
 output "week3_lab_ec2_instance_id" {
-  description = "Lab EC2 instance ID; null unless enable_week3_lab_ec2 is true."
+  description = "Lab EC2 instance ID; null unless enabled."
   value       = var.enable_week3_lab_ec2 ? aws_instance.week3_lab_target[0].id : null
+}
+
+output "week3_forensic_workstation_instance_id" {
+  description = "Forensic Workstation EC2 instance ID; null unless enabled."
+  value = var.enable_week3_forensic_workstation ? (
+    aws_instance.week3_forensic_workstation[0].id
+  ) : null
 }
 
 output "week3_ir_isolation_sg_id" {
@@ -460,7 +534,7 @@ output "week3_ir_isolation_sg_id" {
 }
 
 output "week3_forensic_workstation_sg_id" {
-  description = "Security Group ID for the forensic investigation workstation."
+  description = "Security Group ID for the forensic workstation."
   value       = aws_security_group.week3_forensic_workstation.id
 }
 
@@ -470,12 +544,12 @@ output "week3_quarantine_nacl_id" {
 }
 
 output "week3_sim_iam_user_name" {
-  description = "Lab IAM user name used for Exposed Access Keys simulation."
+  description = "Lab IAM user name used for exposed access keys simulation."
   value       = aws_iam_user.week3_sim_user.name
 }
 
 output "week3_ir_quarantine_iam_policy_arn" {
-  description = "ARN of the explicit Deny-All IAM policy for compromised credential containment."
+  description = "ARN of the Deny-All IAM policy for compromised credentials."
   value       = aws_iam_policy.week3_ir_quarantine_deny.arn
 }
 
@@ -485,12 +559,12 @@ output "week3_sim_public_s3_bucket_name" {
 }
 
 output "week3_forensic_evidence_bucket_name" {
-  description = "S3 bucket name for preserving forensic evidence and incident logs."
+  description = "S3 bucket name for preserving forensic evidence."
   value       = aws_s3_bucket.week3_forensic_evidence.bucket
 }
 
 output "week3_forensic_investigator_instance_profile" {
-  description = "Instance profile to attach to an approved forensic workstation EC2 instance."
+  description = "Instance profile attached to the forensic workstation."
   value       = aws_iam_instance_profile.week3_forensic_investigator.name
 }
 
