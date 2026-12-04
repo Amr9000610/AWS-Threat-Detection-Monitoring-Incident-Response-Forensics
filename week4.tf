@@ -203,6 +203,8 @@ resource "aws_cloudwatch_event_target" "week4_findings" {
 
   rule = aws_cloudwatch_event_rule.week4_findings[0].name
   arn  = aws_lambda_function.week4_incident_handler.arn
+
+  depends_on = [aws_lambda_permission.week4_findings]
 }
 
 resource "aws_lambda_permission" "week4_findings" {
@@ -247,6 +249,8 @@ resource "aws_cloudwatch_event_target" "week4_custom_action" {
 
   rule = aws_cloudwatch_event_rule.week4_custom_action[0].name
   arn  = aws_lambda_function.week4_incident_handler.arn
+
+  depends_on = [aws_lambda_permission.week4_custom_action]
 }
 
 resource "aws_lambda_permission" "week4_custom_action" {
@@ -295,14 +299,14 @@ resource "aws_sns_topic_policy" "week4_approval" {
 }
 
 resource "aws_sns_topic_subscription" "week4_approval_email" {
-  count     = var.alert_email == "" ? 0 : 1
+  for_each  = toset(var.alert_emails)
   topic_arn = aws_sns_topic.week4_approval.arn
   protocol  = "email"
-  endpoint  = var.alert_email
+  endpoint  = each.value
 }
 
 resource "aws_ssm_document" "week4_approval" {
-  name            = "${var.project_name}-incident-approval"
+  name            = "threat-detection-incident-approval"
   document_type   = "Automation"
   document_format = "JSON"
 

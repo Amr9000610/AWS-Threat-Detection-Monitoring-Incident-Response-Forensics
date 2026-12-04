@@ -37,3 +37,8 @@ crash.*.log
 .idea/
 .DS_Store
 Thumbs.db
+
+# Generated Lambda deployment package
+week4_incident_handler.zip
+# Nested old project folder - do not upload
+AWS-Threat-Detection-Monitoring-Incident-Response-Forensics-ready/

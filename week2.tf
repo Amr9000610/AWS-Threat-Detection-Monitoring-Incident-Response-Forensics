@@ -11,20 +11,20 @@ resource "aws_guardduty_detector" "week2" {
 
 # Declare standards explicitly; disable automatic defaults to avoid duplicates.
 resource "aws_securityhub_account" "week2" {
-  count                  = var.enable_week2_securityhub ? 1 : 0
+  count                    = var.enable_week2_securityhub ? 1 : 0
   enable_default_standards = false
 }
 
 resource "aws_securityhub_standards_subscription" "foundational" {
   count         = var.enable_week2_securityhub ? 1 : 0
   standards_arn = "arn:${local.partition}:securityhub:${var.aws_region}::standards/aws-foundational-security-best-practices/v/1.0.0"
-  depends_on    = [aws_securityhub_account.week2]
+  depends_on    = [aws_securityhub_account.week2, aws_config_configuration_recorder_status.main]
 }
 
 resource "aws_securityhub_standards_subscription" "cis" {
   count         = var.enable_week2_securityhub ? 1 : 0
-  standards_arn = "arn:${local.partition}:securityhub:${var.aws_region}::standards/cis-aws-foundations-benchmark/v/1.4.0"
-  depends_on    = [aws_securityhub_account.week2]
+  standards_arn = "arn:${local.partition}:securityhub:${var.aws_region}::standards/cis-aws-foundations-benchmark/v/5.0.0"
+  depends_on    = [aws_securityhub_account.week2, aws_config_configuration_recorder_status.main]
 }
 
 resource "aws_detective_graph" "week2" {
@@ -38,7 +38,7 @@ resource "aws_inspector2_enabler" "week2" {
 }
 
 resource "aws_macie2_account" "week2" {
-  count                       = var.enable_week2_macie ? 1 : 0
+  count                        = var.enable_week2_macie ? 1 : 0
   finding_publishing_frequency = "FIFTEEN_MINUTES"
 }
 
@@ -54,7 +54,6 @@ locals {
     iam_user_mfa            = "IAM_USER_MFA_ENABLED"
     cloudtrail_enabled      = "CLOUD_TRAIL_ENABLED"
     multi_region_cloudtrail = "MULTI_REGION_CLOUD_TRAIL_ENABLED"
-    guardduty_enabled       = "GUARDDUTY_ENABLED"
     default_sg_closed       = "VPC_DEFAULT_SECURITY_GROUP_CLOSED"
     restricted_ssh          = "INCOMING_SSH_DISABLED"
   }

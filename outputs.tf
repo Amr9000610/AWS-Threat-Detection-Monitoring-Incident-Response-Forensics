@@ -46,3 +46,33 @@ output "security_alerts_sns_topic_arn" {
   description = "SNS topic ARN."
   value       = aws_sns_topic.security_alerts.arn
 }
+
+output "application_alb_dns_name" {
+  description = "Public DNS name of the optional application ALB; null unless enabled."
+  value       = try(aws_lb.application[0].dns_name, null)
+}
+
+output "application_alb_arn" {
+  description = "ARN of the optional application ALB; null unless enabled."
+  value       = try(aws_lb.application[0].arn, null)
+}
+
+output "application_target_group_arn" {
+  description = "Target group ARN for the sample application; null unless enabled."
+  value       = try(aws_lb_target_group.application[0].arn, null)
+}
+
+output "application_instance_ids" {
+  description = "Private sample application EC2 instance IDs; empty unless enabled."
+  value       = aws_instance.application[*].id
+}
+
+output "default_security_group_id" {
+  description = "ID of the hardened VPC default security group."
+  value       = aws_default_security_group.main.id
+}
+
+output "application_alb_security_group_id" {
+  description = "ALB security group ID; null unless the application stack is enabled."
+  value       = try(aws_security_group.alb[0].id, null)
+}
