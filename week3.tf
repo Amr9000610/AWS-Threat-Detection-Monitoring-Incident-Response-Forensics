@@ -9,7 +9,6 @@
 # Data Sources & Locals
 # ------------------------------------------------------------
 
-# Validate a custom subnet when either optional EC2 instance is enabled.
 data "aws_subnet" "week3_target" {
   count = (
     var.enable_week3_lab_ec2 ||
@@ -19,6 +18,8 @@ data "aws_subnet" "week3_target" {
   id = var.week3_subnet_id
 }
 
+# Shared AMI lookup for Application Stack and Week 3.
+# No count: application_stack.tf also uses this data source.
 data "aws_ami" "week3_al2023" {
   most_recent = true
   owners      = ["amazon"]
@@ -50,13 +51,25 @@ locals {
 
   week3_evidence_bucket_name = "${var.project_name}-ir-evidence-${local.suffix}"
   week3_sim_s3_bucket_name   = "${var.project_name}-ir-sim-public-${local.suffix}"
+
+  week3_project_ec2_ids = concat(
+    aws_instance.application[*].id,
+    aws_instance.week3_lab_target[*].id
+  )
+
+  week3_project_bucket_names = [
+    aws_s3_bucket.central_logs.bucket,
+    aws_s3_bucket.s3_access_logs.bucket,
+    aws_s3_bucket.application_data.bucket,
+    aws_s3_bucket.week3_sim_public.bucket,
+    aws_s3_bucket.week3_forensic_evidence.bucket
+  ]
 }
 
 # ------------------------------------------------------------
 # 1. Network Containment Resources
 # ------------------------------------------------------------
 
-# Normal Lab SG for the simulated compromised EC2 instance.
 resource "aws_security_group" "week3_lab_ec2" {
   name                   = "${var.project_name}-ir-lab-ec2-sg"
   description            = "Lab SG for simulated compromised EC2 instance (SSM outbound only)"
@@ -80,7 +93,6 @@ resource "aws_security_group" "week3_lab_ec2" {
   }
 }
 
-# Isolation SG: intentionally no ingress or egress rules.
 resource "aws_security_group" "week3_ir_isolation" {
   name                   = "${var.project_name}-ir-isolation-sg"
   description            = "Quarantine SG for compromised EC2 instances"
@@ -97,7 +109,6 @@ resource "aws_security_group" "week3_ir_isolation" {
   }
 }
 
-# Forensic Workstation SG: outbound HTTPS only.
 resource "aws_security_group" "week3_forensic_workstation" {
   name                   = "${var.project_name}-ir-forensic-workstation-sg"
   description            = "Restricted SG for forensic workstation - outbound HTTPS only"
@@ -122,7 +133,7 @@ resource "aws_security_group" "week3_forensic_workstation" {
 }
 
 # Emergency Quarantine Network ACL.
-# Not associated automatically with any subnet.
+# It is intentionally not associated automatically with any subnet.
 resource "aws_network_acl" "week3_quarantine" {
   vpc_id = local.week3_vpc_id
 
@@ -163,7 +174,6 @@ variable "enable_week3_lab_ec2" {
   default     = false
 }
 
-# New switch for the Forensic Workstation.
 variable "enable_week3_forensic_workstation" {
   description = "Opt in to creating the billable forensic workstation EC2 instance."
   type        = bool
@@ -252,6 +262,7 @@ resource "aws_iam_user" "week3_sim_user" {
 
   tags = {
     Name        = "${var.project_name}-ir-lab-user"
+    Project     = var.project_name
     Environment = var.environment
     Week        = "week-3"
     Owner       = "mostafa"
@@ -392,7 +403,6 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "week3_forensic_ev
   }
 }
 
-# Forensic Investigator IAM Role.
 resource "aws_iam_role" "week3_forensic_investigator" {
   name = "${var.project_name}-ir-forensic-role"
 
@@ -453,7 +463,7 @@ resource "aws_iam_role_policy" "week3_forensic_investigator" {
 }
 
 # ------------------------------------------------------------
-# 6. Forensic Workstation EC2 Instance (NEW)
+# 6. Forensic Workstation EC2 Instance
 # ------------------------------------------------------------
 
 resource "aws_instance" "week3_forensic_workstation" {
@@ -462,12 +472,12 @@ resource "aws_instance" "week3_forensic_workstation" {
   ami           = data.aws_ami.week3_al2023.id
   instance_type = "t3.medium"
   subnet_id     = local.week3_subnet_id
+
   vpc_security_group_ids = [
     aws_security_group.week3_forensic_workstation.id
   ]
 
-  iam_instance_profile = aws_iam_instance_profile.week3_forensic_investigator.name
-
+  iam_instance_profile        = aws_iam_instance_profile.week3_forensic_investigator.name
   associate_public_ip_address = false
 
   depends_on = [
@@ -508,7 +518,7 @@ resource "aws_instance" "week3_forensic_workstation" {
 }
 
 # ------------------------------------------------------------
-# Outputs (For Week 3 Playbooks & Week 4 SOAR Automation)
+# 7. Week 3 Outputs
 # ------------------------------------------------------------
 
 output "week3_target_vpc_id" {
@@ -571,4 +581,1050 @@ output "week3_forensic_investigator_instance_profile" {
 output "week3_forensic_investigator_role_arn" {
   description = "IAM Role ARN for forensic evidence collection and EBS snapshotting."
   value       = aws_iam_role.week3_forensic_investigator.arn
+}
+
+# ============================================================
+# 8. PROJECT-SCOPED INCIDENT RESPONSE WITH HUMAN APPROVAL
+# ============================================================
+
+resource "aws_dynamodb_table" "week3_incidents" {
+  name         = "${var.project_name}-ir-incidents"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "incident_id"
+
+  attribute {
+    name = "incident_id"
+    type = "S"
+  }
+
+  ttl {
+    attribute_name = "expires_at"
+    enabled        = true
+  }
+
+  server_side_encryption {
+    enabled = true
+  }
+
+  tags = {
+    Name        = "${var.project_name}-ir-incidents"
+    Environment = var.environment
+    Week        = "week-3"
+    Purpose     = "incident-approval-audit"
+  }
+}
+
+resource "aws_sns_topic" "week3_incident_approval" {
+  name = "${var.project_name}-ir-approval-required"
+}
+
+resource "aws_sns_topic_subscription" "week3_incident_approval_email" {
+  for_each  = toset(var.alert_emails)
+  topic_arn = aws_sns_topic.week3_incident_approval.arn
+  protocol  = "email"
+  endpoint  = each.value
+}
+
+# ------------------------------------------------------------
+# Detection Lambda IAM
+# ------------------------------------------------------------
+
+resource "aws_iam_role" "week3_ir_detection" {
+  name = "${var.project_name}-ir-detection-role"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "lambda.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+    }]
+  })
+}
+
+resource "aws_iam_role_policy_attachment" "week3_ir_detection_logs" {
+  role       = aws_iam_role.week3_ir_detection.name
+  policy_arn = "arn:${local.partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+resource "aws_iam_role_policy" "week3_ir_detection" {
+  name = "${var.project_name}-ir-detection-readonly"
+  role = aws_iam_role.week3_ir_detection.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "ReadEC2NetworkAndInstanceMetadata"
+        Effect   = "Allow"
+        Action   = ["ec2:DescribeNetworkInterfaces", "ec2:DescribeInstances"]
+        Resource = "*"
+      },
+      {
+        Sid      = "ReadTaggedIAMUserAndKeyMetadata"
+        Effect   = "Allow"
+        Action   = ["iam:GetUser", "iam:ListUserTags", "iam:ListAccessKeys"]
+        Resource = "arn:${local.partition}:iam::${local.account_id}:user/*"
+      },
+      {
+        Sid      = "ReadAccessKeyLastUsedMetadata"
+        Effect   = "Allow"
+        Action   = ["iam:GetAccessKeyLastUsed"]
+        Resource = "*"
+      },
+      {
+        Sid      = "CreateAndUpdateIncidentRecords"
+        Effect   = "Allow"
+        Action   = ["dynamodb:PutItem", "dynamodb:UpdateItem"]
+        Resource = aws_dynamodb_table.week3_incidents.arn
+      },
+      {
+        Sid      = "PublishIncidentNotifications"
+        Effect   = "Allow"
+        Action   = ["sns:Publish"]
+        Resource = aws_sns_topic.week3_incident_approval.arn
+      }
+    ]
+  })
+}
+
+# ------------------------------------------------------------
+# Containment Lambda IAM
+# ------------------------------------------------------------
+
+resource "aws_iam_role" "week3_ir_containment" {
+  name = "${var.project_name}-ir-containment-role"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "lambda.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+    }]
+  })
+}
+
+resource "aws_iam_role_policy_attachment" "week3_ir_containment_logs" {
+  role       = aws_iam_role.week3_ir_containment.name
+  policy_arn = "arn:${local.partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+resource "aws_iam_role_policy" "week3_ir_containment" {
+  name = "${var.project_name}-ir-containment-after-approval"
+  role = aws_iam_role.week3_ir_containment.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "ReadEC2ForPreflightAndSnapshots"
+        Effect   = "Allow"
+        Action   = ["ec2:DescribeInstances", "ec2:DescribeVolumes", "ec2:DescribeNetworkInterfaces"]
+        Resource = "*"
+      },
+      {
+        Sid      = "SnapshotProjectEC2Volumes"
+        Effect   = "Allow"
+        Action   = ["ec2:CreateSnapshot", "ec2:CreateTags"]
+        Resource = "*"
+      },
+      {
+        Sid      = "IsolateENIsInProjectVPC"
+        Effect   = "Allow"
+        Action   = ["ec2:ModifyNetworkInterfaceAttribute"]
+        Resource = "arn:${local.partition}:ec2:${var.aws_region}:${local.account_id}:network-interface/*"
+        Condition = {
+          StringEquals = {
+            "ec2:Vpc" = aws_vpc.main.arn
+          }
+        }
+      },
+      {
+        Sid      = "DeactivateOnlyProjectTaggedIAMUsers"
+        Effect   = "Allow"
+        Action   = ["iam:UpdateAccessKey"]
+        Resource = "arn:${local.partition}:iam::${local.account_id}:user/*"
+        Condition = {
+          StringEquals = {
+            "aws:ResourceTag/Project"     = var.project_name
+            "aws:ResourceTag/Environment" = var.environment
+          }
+        }
+      },
+      {
+        Sid    = "ContainOnlyProjectS3Buckets"
+        Effect = "Allow"
+        Action = ["s3:GetBucketPublicAccessBlock", "s3:PutBucketPublicAccessBlock"]
+        Resource = [
+          aws_s3_bucket.central_logs.arn,
+          aws_s3_bucket.s3_access_logs.arn,
+          aws_s3_bucket.application_data.arn,
+          aws_s3_bucket.week3_sim_public.arn,
+          aws_s3_bucket.week3_forensic_evidence.arn
+        ]
+      },
+      {
+        Sid      = "ReadAndUpdateIncidentAudit"
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem", "dynamodb:UpdateItem"]
+        Resource = aws_dynamodb_table.week3_incidents.arn
+      }
+    ]
+  })
+}
+
+# ------------------------------------------------------------
+# Lambda Deployment Package
+# ------------------------------------------------------------
+
+data "archive_file" "week3_ir_lambda" {
+  type        = "zip"
+  output_path = "${path.module}/.terraform/week3-ir-lambda.zip"
+
+  source {
+    filename = "handler.py"
+
+    content = <<-PYTHON
+import base64, boto3, gzip, hashlib, json, os, time
+from botocore.exceptions import ClientError
+
+REGION = os.environ["AWS_REGION"]
+ACCOUNT_ID = os.environ["ACCOUNT_ID"]
+PROJECT_VPC_ID = os.environ["PROJECT_VPC_ID"]
+PROJECT_NAME = os.environ["PROJECT_NAME"]
+ENVIRONMENT = os.environ["ENVIRONMENT"]
+EC2_ALLOWLIST = set(json.loads(os.environ["PROJECT_EC2_IDS"]))
+BUCKET_ALLOWLIST = set(json.loads(os.environ["PROJECT_BUCKETS"]))
+TABLE = boto3.resource("dynamodb").Table(os.environ["INCIDENT_TABLE"])
+SNS = boto3.client("sns")
+EC2 = boto3.client("ec2")
+S3 = boto3.client("s3")
+IAM = boto3.client("iam")
+
+
+def api_response(code, body):
+    return {
+        "statusCode": code,
+        "headers": {"content-type": "application/json"},
+        "body": json.dumps(body, default=str)
+    }
+
+
+def open_incident(kind, resource_id, reason, details, dedupe):
+    now = int(time.time())
+    incident_id = hashlib.sha256(dedupe.encode()).hexdigest()[:32]
+
+    item = {
+        "incident_id": incident_id,
+        "status": "PENDING_APPROVAL",
+        "resource_type": kind,
+        "resource_id": resource_id,
+        "reason": reason,
+        "details": details,
+        "created_at": now,
+        "last_seen": now,
+        "expires_at": now + 2592000
+    }
+
+    try:
+        TABLE.put_item(
+            Item=item,
+            ConditionExpression="attribute_not_exists(incident_id)"
+        )
+    except TABLE.meta.client.exceptions.ConditionalCheckFailedException:
+        try:
+            TABLE.update_item(
+                Key={"incident_id": incident_id},
+                UpdateExpression="SET last_seen=:t ADD event_count :one",
+                ConditionExpression="#s = :pending",
+                ExpressionAttributeNames={"#s": "status"},
+                ExpressionAttributeValues={
+                    ":t": now,
+                    ":one": 1,
+                    ":pending": "PENDING_APPROVAL"
+                }
+            )
+        except ClientError:
+            pass
+        return
+
+    SNS.publish(
+        TopicArn=os.environ["APPROVAL_TOPIC_ARN"],
+        Subject="AWS incident requires approval",
+        Message=(
+            f"Incident: {incident_id}\\n"
+            f"Type: {kind}\\n"
+            f"Resource: {resource_id}\\n"
+            f"Reason: {reason}\\n"
+            f"Details: {json.dumps(details, default=str)}\\n"
+            "No containment has been performed. "
+            "Approve/reject only through the IAM SigV4 API."
+        )
+    )
+
+
+def project_instance(instance):
+    return (
+        instance.get("VpcId") == PROJECT_VPC_ID
+        and instance.get("InstanceId") in EC2_ALLOWLIST
+    )
+
+
+def detect_flow_logs(event):
+    decoded = gzip.decompress(
+        base64.b64decode(event["awslogs"]["data"])
+    ).decode("utf-8")
+
+    for line in decoded.splitlines():
+        p = line.split()
+
+        if len(p) < 14:
+            continue
+
+        version, account, eni, src, dst, sport, dport, proto, packets, octets, start, end, action, status = p[:14]
+
+        if account != ACCOUNT_ID or action != "REJECT" or status != "OK":
+            continue
+
+        try:
+            nics = EC2.describe_network_interfaces(
+                NetworkInterfaceIds=[eni]
+            ).get("NetworkInterfaces", [])
+
+            if not nics or nics[0].get("VpcId") != PROJECT_VPC_ID:
+                continue
+
+            instance_id = (nics[0].get("Attachment") or {}).get("InstanceId")
+
+            if not instance_id or instance_id not in EC2_ALLOWLIST:
+                continue
+
+            instances = [
+                i
+                for r in EC2.describe_instances(
+                    InstanceIds=[instance_id]
+                )["Reservations"]
+                for i in r["Instances"]
+            ]
+
+            if not instances or not project_instance(instances[0]):
+                continue
+
+            bucket = int(start) // 300
+
+            open_incident(
+                "EC2",
+                instance_id,
+                "Rejected network traffic observed. REJECT alone is not proof of compromise.",
+                {
+                    "eni": eni,
+                    "source_ip": src,
+                    "destination_ip": dst,
+                    "source_port": sport,
+                    "destination_port": dport,
+                    "protocol": proto,
+                    "action": action,
+                    "flow_start": start,
+                    "flow_end": end,
+                    "vpc_id": PROJECT_VPC_ID
+                },
+                f"EC2|{instance_id}|{bucket}"
+            )
+
+        except Exception as exc:
+            print("Flow record skipped", eni, str(exc))
+
+
+def detect_config(event):
+    d = event.get("detail", {})
+    bucket = d.get("resourceId")
+
+    if (
+        d.get("resourceType") != "AWS::S3::Bucket"
+        or (d.get("newEvaluationResult") or {}).get("complianceType") != "NON_COMPLIANT"
+    ):
+        return
+
+    if bucket not in BUCKET_ALLOWLIST:
+        return
+
+    open_incident(
+        "S3",
+        bucket,
+        "AWS Config reported a project bucket NON_COMPLIANT.",
+        {
+            "config_rule": d.get("configRuleName"),
+            "compliance": "NON_COMPLIANT"
+        },
+        "S3|" + bucket + "|" + str(d.get("configRuleName"))
+    )
+
+
+def detect_iam(event):
+    d = event.get("detail", {})
+
+    name = (
+        (d.get("requestParameters") or {}).get("userName")
+        or (d.get("userIdentity") or {}).get("userName")
+    )
+
+    access_key_id = (
+        (d.get("responseElements") or {}).get("accessKey", {}).get("accessKeyId")
+    )
+
+    if not access_key_id:
+        access_key_id = (d.get("requestParameters") or {}).get("accessKeyId")
+
+    event_name = d.get("eventName", "Unknown")
+
+    if not name or not access_key_id:
+        print(
+            "IAM key event lacks a resolvable IAM username or key ID",
+            event_name
+        )
+        return
+
+    try:
+        tags = {
+            t["Key"]: t["Value"]
+            for t in IAM.list_user_tags(UserName=name).get("Tags", [])
+        }
+
+        if (
+            tags.get("Project") != PROJECT_NAME
+            or tags.get("Environment") != ENVIRONMENT
+        ):
+            print("Ignoring IAM user outside explicit project tag scope", name)
+            return
+
+        try:
+            key_meta = IAM.get_access_key_last_used(
+                AccessKeyId=access_key_id
+            ).get("AccessKeyLastUsed", {})
+        except ClientError:
+            key_meta = {}
+
+        open_incident(
+            "IAM_ACCESS_KEY",
+            name + ":" + access_key_id,
+            "CloudTrail recorded an IAM access-key lifecycle operation. This is an investigation signal, not proof of key leakage.",
+            {
+                "user_name": name,
+                "access_key_id": access_key_id,
+                "event_name": event_name,
+                "source_ip": d.get("sourceIPAddress"),
+                "event_time": d.get("eventTime"),
+                "last_used": key_meta
+            },
+            "IAMKEY|" + name + "|" + access_key_id + "|" + event_name + "|" + str(d.get("eventTime"))
+        )
+
+    except Exception as exc:
+        print("IAM detection failed", name, str(exc))
+
+
+def detection_handler(event, context):
+    if "awslogs" in event:
+        detect_flow_logs(event)
+    elif event.get("source") == "aws.config":
+        detect_config(event)
+    elif event.get("source") == "aws.iam":
+        detect_iam(event)
+    else:
+        print("Unsupported detection event")
+
+    return {"status": "processed"}
+
+
+def snapshot_instance(instance_id):
+    instances = [
+        i
+        for r in EC2.describe_instances(
+            InstanceIds=[instance_id]
+        )["Reservations"]
+        for i in r["Instances"]
+    ]
+
+    if not instances or not project_instance(instances[0]):
+        raise ValueError(
+            "EC2 is not in the Terraform-managed project allowlist"
+        )
+
+    created = []
+
+    for mapping in instances[0].get("BlockDeviceMappings", []):
+        volume_id = (mapping.get("Ebs") or {}).get("VolumeId")
+
+        if not volume_id:
+            continue
+
+        snap = EC2.create_snapshot(
+            VolumeId=volume_id,
+            Description=f"IR evidence snapshot for incident response on {instance_id}",
+            TagSpecifications=[{
+                "ResourceType": "snapshot",
+                "Tags": [
+                    {
+                        "Key": "Name",
+                        "Value": PROJECT_NAME + "-ir-evidence-" + instance_id
+                    },
+                    {"Key": "Project", "Value": PROJECT_NAME},
+                    {"Key": "Environment", "Value": ENVIRONMENT},
+                    {"Key": "IncidentResponse", "Value": "true"},
+                    {"Key": "SourceInstanceId", "Value": instance_id}
+                ]
+            }]
+        )
+
+        created.append({
+            "volume_id": volume_id,
+            "snapshot_id": snap["SnapshotId"],
+            "snapshot_status": "REQUESTED"
+        })
+
+    return created
+
+
+def contain_ec2(instance_id):
+    if instance_id not in EC2_ALLOWLIST:
+        raise ValueError(
+            "EC2 ID is not in the Terraform-managed project allowlist"
+        )
+
+    instances = [
+        i
+        for r in EC2.describe_instances(
+            InstanceIds=[instance_id]
+        )["Reservations"]
+        for i in r["Instances"]
+    ]
+
+    if not instances or not project_instance(instances[0]):
+        raise ValueError("EC2 VPC/allowlist preflight failed")
+
+    nics = EC2.describe_network_interfaces(
+        Filters=[{
+            "Name": "attachment.instance-id",
+            "Values": [instance_id]
+        }]
+    ).get("NetworkInterfaces", [])
+
+    if not nics or any(
+        n.get("VpcId") != PROJECT_VPC_ID for n in nics
+    ):
+        raise ValueError(
+            "No attached ENIs or an ENI is outside the project VPC"
+        )
+
+    # Snapshot requests are submitted before security group isolation.
+    # REQUESTED does not mean the snapshots have completed.
+    snapshots = snapshot_instance(instance_id)
+
+    changed = []
+
+    for nic in nics:
+        changed.append({
+            "eni": nic["NetworkInterfaceId"],
+            "previous_security_groups": [
+                g["GroupId"] for g in nic.get("Groups", [])
+            ]
+        })
+
+    for nic in nics:
+        EC2.modify_network_interface_attribute(
+            NetworkInterfaceId=nic["NetworkInterfaceId"],
+            Groups=[os.environ["ISOLATION_SG_ID"]]
+        )
+
+    return {
+        "instance_id": instance_id,
+        "snapshots": snapshots,
+        "isolated_interfaces": changed,
+        "isolation_security_group": os.environ["ISOLATION_SG_ID"]
+    }
+
+
+def contain_s3(bucket):
+    if bucket not in BUCKET_ALLOWLIST:
+        raise ValueError(
+            "Bucket is outside Terraform-managed project allowlist"
+        )
+
+    S3.put_public_access_block(
+        Bucket=bucket,
+        PublicAccessBlockConfiguration={
+            "BlockPublicAcls": True,
+            "IgnorePublicAcls": True,
+            "BlockPublicPolicy": True,
+            "RestrictPublicBuckets": True
+        }
+    )
+
+    verify = S3.get_public_access_block(
+        Bucket=bucket
+    )["PublicAccessBlockConfiguration"]
+
+    if not all(
+        verify.get(k) is True
+        for k in (
+            "BlockPublicAcls",
+            "IgnorePublicAcls",
+            "BlockPublicPolicy",
+            "RestrictPublicBuckets"
+        )
+    ):
+        raise RuntimeError("S3 Public Access Block verification failed")
+
+    return {
+        "bucket": bucket,
+        "public_access_block": verify
+    }
+
+
+def contain_iam(resource_id):
+    user_name, key_id = resource_id.split(":", 1)
+
+    tags = {
+        t["Key"]: t["Value"]
+        for t in IAM.list_user_tags(UserName=user_name).get("Tags", [])
+    }
+
+    if (
+        tags.get("Project") != PROJECT_NAME
+        or tags.get("Environment") != ENVIRONMENT
+    ):
+        raise ValueError(
+            "IAM user lacks the required Project and Environment tags"
+        )
+
+    try:
+        IAM.update_access_key(
+            UserName=user_name,
+            AccessKeyId=key_id,
+            Status="Inactive"
+        )
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") in (
+            "NoSuchEntity",
+            "NoSuchEntityException"
+        ):
+            return {
+                "user_name": user_name,
+                "access_key_id": key_id,
+                "status": "ALREADY_ABSENT"
+            }
+        raise
+
+    key_state = next(
+        (
+            k
+            for k in IAM.list_access_keys(
+                UserName=user_name
+            ).get("AccessKeyMetadata", [])
+            if k["AccessKeyId"] == key_id
+        ),
+        None
+    )
+
+    return {
+        "user_name": user_name,
+        "access_key_id": key_id,
+        "status": key_state.get("Status") if key_state else "NOT_FOUND"
+    }
+
+
+def approval_handler(event, context):
+    path = event.get("pathParameters") or {}
+    incident_id = path.get("incident_id")
+
+    try:
+        body = json.loads(event.get("body") or "{}")
+    except Exception:
+        return api_response(400, {"error": "Body must be valid JSON"})
+
+    decision = str(body.get("decision", "")).upper()
+
+    if not incident_id or decision not in ("APPROVE", "REJECT"):
+        return api_response(
+            400,
+            {"error": "Provide incident_id and decision APPROVE or REJECT"}
+        )
+
+    record = TABLE.get_item(
+        Key={"incident_id": incident_id},
+        ConsistentRead=True
+    ).get("Item")
+
+    if not record:
+        return api_response(
+            404,
+            {"error": "Incident not found or expired"}
+        )
+
+    approver = (
+        (event.get("requestContext") or {})
+        .get("identity", {})
+        .get("userArn", "unknown")
+    )
+
+    status = (
+        "REJECTED"
+        if decision == "REJECT"
+        else "CONTAINMENT_IN_PROGRESS"
+    )
+
+    try:
+        TABLE.update_item(
+            Key={"incident_id": incident_id},
+            UpdateExpression="SET #s=:s, decision_time=:t, decision_by=:u, decision=:d",
+            ConditionExpression="#s=:pending",
+            ExpressionAttributeNames={"#s": "status"},
+            ExpressionAttributeValues={
+                ":s": status,
+                ":t": int(time.time()),
+                ":u": approver,
+                ":d": decision,
+                ":pending": "PENDING_APPROVAL"
+            }
+        )
+    except TABLE.meta.client.exceptions.ConditionalCheckFailedException:
+        return api_response(
+            409,
+            {"error": "Incident already decided"}
+        )
+
+    if decision == "REJECT":
+        return api_response(
+            200,
+            {
+                "incident_id": incident_id,
+                "status": "REJECTED",
+                "containment": "NOT_EXECUTED"
+            }
+        )
+
+    try:
+        kind = record["resource_type"]
+        resource = record["resource_id"]
+
+        if kind == "EC2":
+            result = contain_ec2(resource)
+        elif kind == "S3":
+            result = contain_s3(resource)
+        elif kind == "IAM_ACCESS_KEY":
+            result = contain_iam(resource)
+        else:
+            raise ValueError("Unsupported resource type")
+
+        TABLE.update_item(
+            Key={"incident_id": incident_id},
+            UpdateExpression="SET #s=:s, containment_result=:r, completed_at=:t",
+            ExpressionAttributeNames={"#s": "status"},
+            ExpressionAttributeValues={
+                ":s": "CONTAINED",
+                ":r": result,
+                ":t": int(time.time())
+            }
+        )
+
+        return api_response(
+            200,
+            {
+                "incident_id": incident_id,
+                "status": "CONTAINED",
+                "result": result
+            }
+        )
+
+    except Exception as exc:
+        TABLE.update_item(
+            Key={"incident_id": incident_id},
+            UpdateExpression="SET #s=:s, containment_error=:e, completed_at=:t",
+            ExpressionAttributeNames={"#s": "status"},
+            ExpressionAttributeValues={
+                ":s": "CONTAINMENT_FAILED",
+                ":e": str(exc),
+                ":t": int(time.time())
+            }
+        )
+
+        return api_response(
+            500,
+            {
+                "incident_id": incident_id,
+                "status": "CONTAINMENT_FAILED",
+                "error": str(exc)
+            }
+        )
+PYTHON
+  }
+}
+
+# ------------------------------------------------------------
+# Lambda Functions
+# ------------------------------------------------------------
+
+resource "aws_lambda_function" "week3_ir_detection" {
+  function_name    = "${var.project_name}-ir-detection"
+  role             = aws_iam_role.week3_ir_detection.arn
+  handler          = "handler.detection_handler"
+  runtime          = "python3.12"
+  timeout          = 60
+  memory_size      = 256
+  filename         = data.archive_file.week3_ir_lambda.output_path
+  source_code_hash = data.archive_file.week3_ir_lambda.output_base64sha256
+
+  environment {
+    variables = {
+      INCIDENT_TABLE     = aws_dynamodb_table.week3_incidents.name
+      PROJECT_VPC_ID     = aws_vpc.main.id
+      PROJECT_EC2_IDS    = jsonencode(local.week3_project_ec2_ids)
+      PROJECT_BUCKETS    = jsonencode(local.week3_project_bucket_names)
+      APPROVAL_TOPIC_ARN = aws_sns_topic.week3_incident_approval.arn
+      ACCOUNT_ID         = local.account_id
+      PROJECT_NAME       = var.project_name
+      ENVIRONMENT        = var.environment
+    }
+  }
+
+  depends_on = [
+    aws_iam_role_policy_attachment.week3_ir_detection_logs,
+    aws_iam_role_policy.week3_ir_detection
+  ]
+}
+
+resource "aws_lambda_function" "week3_ir_containment" {
+  function_name    = "${var.project_name}-ir-containment"
+  role             = aws_iam_role.week3_ir_containment.arn
+  handler          = "handler.approval_handler"
+  runtime          = "python3.12"
+  timeout          = 180
+  memory_size      = 256
+  filename         = data.archive_file.week3_ir_lambda.output_path
+  source_code_hash = data.archive_file.week3_ir_lambda.output_base64sha256
+
+  environment {
+    variables = {
+      INCIDENT_TABLE  = aws_dynamodb_table.week3_incidents.name
+      PROJECT_VPC_ID  = aws_vpc.main.id
+      PROJECT_EC2_IDS = jsonencode(local.week3_project_ec2_ids)
+      PROJECT_BUCKETS = jsonencode(local.week3_project_bucket_names)
+      ISOLATION_SG_ID = aws_security_group.week3_ir_isolation.id
+      ACCOUNT_ID      = local.account_id
+      PROJECT_NAME    = var.project_name
+      ENVIRONMENT     = var.environment
+    }
+  }
+
+  depends_on = [
+    aws_iam_role_policy_attachment.week3_ir_containment_logs,
+    aws_iam_role_policy.week3_ir_containment
+  ]
+}
+
+# ------------------------------------------------------------
+# VPC Flow Logs -> Detection Only
+# ------------------------------------------------------------
+
+resource "aws_lambda_permission" "week3_flow_logs" {
+  count         = var.enable_vpc_flow_logs ? 1 : 0
+  statement_id  = "AllowVPCFlowLogsInvokeDetection"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.week3_ir_detection.function_name
+  principal     = "logs.${var.aws_region}.amazonaws.com"
+  source_arn    = "${aws_cloudwatch_log_group.vpc_flow[0].arn}:*"
+}
+
+resource "aws_cloudwatch_log_subscription_filter" "week3_flow_logs" {
+  count           = var.enable_vpc_flow_logs ? 1 : 0
+  name            = "${var.project_name}-ir-rejected-flow-records"
+  log_group_name  = aws_cloudwatch_log_group.vpc_flow[0].name
+  filter_pattern  = "REJECT"
+  destination_arn = aws_lambda_function.week3_ir_detection.arn
+
+  depends_on = [
+    aws_lambda_permission.week3_flow_logs
+  ]
+}
+
+# ------------------------------------------------------------
+# AWS Config -> S3 Detection Only
+# ------------------------------------------------------------
+
+resource "aws_cloudwatch_event_rule" "week3_s3_noncompliant" {
+  count       = var.enable_aws_config ? 1 : 0
+  name        = "${var.project_name}-ir-s3-noncompliant"
+  description = "Detect non-compliant S3 buckets managed by this Terraform project."
+
+  event_pattern = jsonencode({
+    source        = ["aws.config"]
+    "detail-type" = ["Config Rules Compliance Change"]
+    detail = {
+      resourceType = ["AWS::S3::Bucket"]
+      newEvaluationResult = {
+        complianceType = ["NON_COMPLIANT"]
+      }
+    }
+  })
+}
+
+resource "aws_lambda_permission" "week3_config_events" {
+  count         = var.enable_aws_config ? 1 : 0
+  statement_id  = "AllowConfigEventBridgeInvokeDetection"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.week3_ir_detection.function_name
+  principal     = "events.amazonaws.com"
+  source_arn    = aws_cloudwatch_event_rule.week3_s3_noncompliant[0].arn
+}
+
+resource "aws_cloudwatch_event_target" "week3_s3_noncompliant" {
+  count     = var.enable_aws_config ? 1 : 0
+  rule      = aws_cloudwatch_event_rule.week3_s3_noncompliant[0].name
+  target_id = "week3-ir-detection"
+  arn       = aws_lambda_function.week3_ir_detection.arn
+
+  depends_on = [
+    aws_lambda_permission.week3_config_events
+  ]
+}
+
+# ------------------------------------------------------------
+# CloudTrail IAM Access-Key Lifecycle Events -> Detection Only
+# ------------------------------------------------------------
+
+resource "aws_cloudwatch_event_rule" "week3_iam_access_key_events" {
+  name        = "${var.project_name}-ir-iam-access-key-events"
+  description = "Detect IAM access key creation, activation/deactivation and deletion events."
+
+  event_pattern = jsonencode({
+    source        = ["aws.iam"]
+    "detail-type" = ["AWS API Call via CloudTrail"]
+    detail = {
+      eventSource = ["iam.amazonaws.com"]
+      eventName   = ["CreateAccessKey", "UpdateAccessKey", "DeleteAccessKey"]
+    }
+  })
+}
+
+resource "aws_lambda_permission" "week3_iam_access_key_events" {
+  statement_id  = "AllowIamKeyEventsInvokeDetection"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.week3_ir_detection.function_name
+  principal     = "events.amazonaws.com"
+  source_arn    = aws_cloudwatch_event_rule.week3_iam_access_key_events.arn
+}
+
+resource "aws_cloudwatch_event_target" "week3_iam_access_key_events" {
+  rule      = aws_cloudwatch_event_rule.week3_iam_access_key_events.name
+  target_id = "week3-ir-detection"
+  arn       = aws_lambda_function.week3_ir_detection.arn
+
+  depends_on = [
+    aws_lambda_permission.week3_iam_access_key_events
+  ]
+}
+
+# ------------------------------------------------------------
+# IAM-Authenticated Human Approval API
+# ------------------------------------------------------------
+
+resource "aws_api_gateway_rest_api" "week3_ir_approval" {
+  name        = "${var.project_name}-ir-approval-api"
+  description = "IAM SigV4 approval API; decisions are single-use."
+
+  endpoint_configuration {
+    types = ["REGIONAL"]
+  }
+}
+
+resource "aws_api_gateway_resource" "week3_incidents" {
+  rest_api_id = aws_api_gateway_rest_api.week3_ir_approval.id
+  parent_id   = aws_api_gateway_rest_api.week3_ir_approval.root_resource_id
+  path_part   = "incidents"
+}
+
+resource "aws_api_gateway_resource" "week3_incident_id" {
+  rest_api_id = aws_api_gateway_rest_api.week3_ir_approval.id
+  parent_id   = aws_api_gateway_resource.week3_incidents.id
+  path_part   = "{incident_id}"
+}
+
+resource "aws_api_gateway_resource" "week3_decision" {
+  rest_api_id = aws_api_gateway_rest_api.week3_ir_approval.id
+  parent_id   = aws_api_gateway_resource.week3_incident_id.id
+  path_part   = "decision"
+}
+
+resource "aws_api_gateway_method" "week3_decision" {
+  rest_api_id   = aws_api_gateway_rest_api.week3_ir_approval.id
+  resource_id   = aws_api_gateway_resource.week3_decision.id
+  http_method   = "POST"
+  authorization = "AWS_IAM"
+}
+
+resource "aws_api_gateway_integration" "week3_decision" {
+  rest_api_id             = aws_api_gateway_rest_api.week3_ir_approval.id
+  resource_id             = aws_api_gateway_resource.week3_decision.id
+  http_method             = aws_api_gateway_method.week3_decision.http_method
+  integration_http_method = "POST"
+  type                    = "AWS_PROXY"
+  uri                     = aws_lambda_function.week3_ir_containment.invoke_arn
+}
+
+resource "aws_lambda_permission" "week3_api_gateway" {
+  statement_id  = "AllowApprovalApiInvokeContainment"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.week3_ir_containment.function_name
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${aws_api_gateway_rest_api.week3_ir_approval.execution_arn}/*/POST/incidents/*/decision"
+}
+
+resource "aws_api_gateway_deployment" "week3_ir_approval" {
+  rest_api_id = aws_api_gateway_rest_api.week3_ir_approval.id
+
+  triggers = {
+    redeployment = sha1(jsonencode([
+      aws_api_gateway_resource.week3_incidents.id,
+      aws_api_gateway_resource.week3_incident_id.id,
+      aws_api_gateway_resource.week3_decision.id,
+      aws_api_gateway_method.week3_decision.id,
+      aws_api_gateway_integration.week3_decision.id
+    ]))
+  }
+
+  lifecycle {
+    create_before_destroy = true
+  }
+
+  depends_on = [
+    aws_api_gateway_method.week3_decision,
+    aws_api_gateway_integration.week3_decision,
+    aws_lambda_permission.week3_api_gateway
+  ]
+}
+
+resource "aws_api_gateway_stage" "week3_ir_approval" {
+  deployment_id = aws_api_gateway_deployment.week3_ir_approval.id
+  rest_api_id   = aws_api_gateway_rest_api.week3_ir_approval.id
+  stage_name    = "prod"
+}
+
+# ------------------------------------------------------------
+# Incident Response Outputs
+# ------------------------------------------------------------
+
+output "week3_incident_table_name" {
+  description = "DynamoDB table storing incident state, decisions and execution audit."
+  value       = aws_dynamodb_table.week3_incidents.name
+}
+
+output "week3_approval_api_url" {
+  description = "IAM SigV4 endpoint: POST /incidents/{incident_id}/decision with {decision: APPROVE|REJECT}."
+  value       = "${aws_api_gateway_stage.week3_ir_approval.invoke_url}/incidents/{incident_id}/decision"
+}
+
+output "week3_approval_topic_arn" {
+  description = "SNS topic for incident notifications; confirm email subscription if configured."
+  value       = aws_sns_topic.week3_incident_approval.arn
 }
