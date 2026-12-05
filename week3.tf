@@ -127,11 +127,7 @@ resource "aws_network_acl" "week3_quarantine" {
     Purpose     = "emergency-subnet-isolation"
   }
 }
-# Associate the Quarantine NACL with the dedicated Quarantine Subnet
-resource "aws_network_acl_association" "week3_quarantine" {
-  network_acl_id = aws_network_acl.week3_quarantine.id
-  subnet_id      = aws_subnet.quarantine.id
-}
+
 
 resource "aws_network_acl_rule" "week3_quarantine_deny_ingress" {
   network_acl_id = aws_network_acl.week3_quarantine.id
