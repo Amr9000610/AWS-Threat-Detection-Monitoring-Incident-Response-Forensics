@@ -4,7 +4,7 @@ provider "aws" {
 
   default_tags {
     tags = {
-      Project   = "depi-team-5"
+      Project   = "aws-threat-detection"
       ManagedBy = "terraform"
       Stack     = "project"
     }

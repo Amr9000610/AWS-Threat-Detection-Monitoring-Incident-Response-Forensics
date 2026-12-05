@@ -1,9 +1,7 @@
 
-# ============================================================
-# OPTIONAL SAMPLE APPLICATION STACK
-# Public ALB -> Private EC2 (Amazon Linux 2023 + Nginx)
-# Disabled by default to avoid unexpected charges.
-# ============================================================
+# Optional sample application stack.
+# Public ALB -> private EC2 (Amazon Linux 2023 + Nginx).
+# Disabled by default to avoid unexpected ALB, EC2 and NAT data-transfer charges.
 
 resource "aws_security_group" "alb" {
   count       = var.enable_application_stack ? 1 : 0
@@ -15,7 +13,6 @@ resource "aws_security_group" "alb" {
 
   dynamic "ingress" {
     for_each = var.enable_application_stack ? var.alb_ingress_cidrs : []
-
     content {
       description = "HTTP from approved client CIDR"
       from_port   = 80
@@ -27,7 +24,6 @@ resource "aws_security_group" "alb" {
 
   dynamic "ingress" {
     for_each = var.enable_application_stack && var.alb_certificate_arn != "" ? var.alb_ingress_cidrs : []
-
     content {
       description = "HTTPS from approved client CIDR"
       from_port   = 443
@@ -52,7 +48,7 @@ resource "aws_security_group" "alb" {
   }
 }
 
-# Dedicated ingress-only SG for the application instances.
+# A dedicated ingress-only SG avoids mixing inline and standalone rule management.
 resource "aws_security_group" "application_alb_ingress" {
   count       = var.enable_application_stack ? 1 : 0
   name        = "${var.project_name}-application-alb-ingress-sg"
@@ -149,7 +145,7 @@ resource "aws_iam_role_policy_attachment" "application_ssm" {
   policy_arn = "arn:${local.partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
 }
 
-# Read-only permissions used by the SOC dashboard API.
+# Read-only permissions used by the SOC dashboard API on the EC2 instance.
 resource "aws_iam_role_policy" "application_dashboard_readonly" {
   count = var.enable_application_stack ? 1 : 0
   name  = "${var.project_name}-dashboard-readonly"
@@ -165,7 +161,7 @@ resource "aws_iam_role_policy" "application_dashboard_readonly" {
         Resource = "*"
       },
       {
-        Sid      = "ReadCloudTrailEventsAndInsights"
+        Sid      = "ReadCloudTrailEvents"
         Effect   = "Allow"
         Action   = ["cloudtrail:LookupEvents"]
         Resource = "*"
@@ -216,7 +212,6 @@ resource "aws_instance" "application" {
     cat > /opt/aws-soc-dashboard/app.py <<'PYAPP'
     from flask import Flask, jsonify, render_template
     import boto3
-    import json
     from botocore.exceptions import BotoCoreError, ClientError
 
     app = Flask(__name__)
@@ -239,15 +234,10 @@ resource "aws_instance" "application" {
         result = {
             "alarms": [],
             "events": [],
-            "insights": [],
             "compliance": [],
             "errors": [],
             "region": "${var.aws_region}"
         }
-
-        # ----------------------------------------------------
-        # 1. CloudWatch Alarms
-        # ----------------------------------------------------
 
         try:
             response = cloudwatch.describe_alarms(MaxRecords=100)
@@ -267,10 +257,6 @@ resource "aws_instance" "application" {
         except (BotoCoreError, ClientError) as exc:
             result["errors"].append("CloudWatch: " + str(exc))
 
-        # ----------------------------------------------------
-        # 2. Normal CloudTrail Management Events
-        # ----------------------------------------------------
-
         try:
             response = cloudtrail.lookup_events(MaxResults=20)
 
@@ -288,66 +274,6 @@ resource "aws_instance" "application" {
 
         except (BotoCoreError, ClientError) as exc:
             result["errors"].append("CloudTrail: " + str(exc))
-
-        # ----------------------------------------------------
-        # 3. CloudTrail Insights Events
-        # ----------------------------------------------------
-
-        try:
-            response = cloudtrail.lookup_events(
-                EventCategory="insight",
-                MaxResults=50
-            )
-
-            for item in response.get("Events", []):
-                raw_event = item.get("CloudTrailEvent", "{}")
-
-                try:
-                    event_data = json.loads(raw_event)
-                except (json.JSONDecodeError, TypeError):
-                    event_data = {}
-
-                details = event_data.get("insightDetails", {})
-
-                if not details:
-                    continue
-
-                result["insights"].append({
-                    "time": (
-                        item.get("EventTime").isoformat()
-                        if item.get("EventTime")
-                        else ""
-                    ),
-                    "type": details.get(
-                        "insightType",
-                        "Unknown"
-                    ),
-                    "state": details.get(
-                        "state",
-                        "Unknown"
-                    ),
-                    "source": details.get(
-                        "eventSource",
-                        item.get("EventSource", "")
-                    ),
-                    "event": details.get(
-                        "eventName",
-                        item.get("EventName", "")
-                    ),
-                    "context": json.dumps(
-                        details.get("insightContext", {}),
-                        ensure_ascii=False
-                    )
-                })
-
-        except (BotoCoreError, ClientError) as exc:
-            result["errors"].append(
-                "CloudTrail Insights: " + str(exc)
-            )
-
-        # ----------------------------------------------------
-        # 4. AWS Config Compliance
-        # ----------------------------------------------------
 
         try:
             response = config.describe_compliance_by_config_rule()
@@ -372,10 +298,6 @@ resource "aws_instance" "application" {
         except (BotoCoreError, ClientError) as exc:
             result["errors"].append("AWS Config: " + str(exc))
 
-        # ----------------------------------------------------
-        # 5. Dashboard Counts
-        # ----------------------------------------------------
-
         result["counts"] = {
             "alarms": len(result["alarms"]),
             "alarm": sum(
@@ -385,7 +307,6 @@ resource "aws_instance" "application" {
                 1 for x in result["alarms"] if x["state"] == "OK"
             ),
             "events": len(result["events"]),
-            "insights": len(result["insights"]),
             "rules": len(result["compliance"]),
             "non_compliant": sum(
                 1 for x in result["compliance"]
@@ -407,7 +328,6 @@ resource "aws_instance" "application" {
       <meta name="viewport" content="width=device-width,initial-scale=1">
       <meta name="theme-color" content="#171719">
       <title>AWS Security Monitoring Dashboard</title>
-
       <style>
         :root {
           color-scheme: dark;
@@ -426,9 +346,7 @@ resource "aws_instance" "application" {
           --red: #df626b;
           --cyan: #26b7d0;
         }
-
         * { box-sizing: border-box; }
-
         body {
           margin: 0;
           min-height: 100vh;
@@ -437,7 +355,6 @@ resource "aws_instance" "application" {
           background: linear-gradient(120deg, #3d36b4 0%, #3157d4 48%, #08a9c8 100%);
           font: 14px/1.45 Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
         }
-
         .dashboard {
           max-width: 1450px;
           min-height: calc(100vh - 56px);
@@ -448,7 +365,6 @@ resource "aws_instance" "application" {
           background: var(--shell);
           box-shadow: 0 18px 55px rgba(0,0,0,.38);
         }
-
         header {
           min-height: 62px;
           padding: 14px 22px;
@@ -459,919 +375,222 @@ resource "aws_instance" "application" {
           background: var(--header);
           border-bottom: 1px solid #303035;
         }
-
-        .brand {
-          display:flex;
-          align-items:center;
-          gap:12px;
-          min-width:0;
-        }
-
+        .brand { display:flex; align-items:center; gap:12px; min-width:0; }
         .brand-mark {
-          width: 13px;
-          height: 25px;
-          border-radius: 3px;
+          width: 13px; height: 25px; border-radius: 3px;
           background: linear-gradient(180deg,var(--cyan),var(--blue));
           clip-path: polygon(0 0,100% 0,100% 72%,45% 100%,0 100%);
           flex: 0 0 auto;
         }
-
-        h1 {
-          margin:0;
-          font-size:21px;
-          letter-spacing:-.35px;
-          font-weight:750;
-        }
-
-        .header-right {
-          display:flex;
-          align-items:center;
-          gap:16px;
-          color:#d5d5da;
-        }
-
-        .connected {
-          display:flex;
-          align-items:center;
-          gap:7px;
-          font-size:12px;
-          white-space:nowrap;
-        }
-
-        .dot {
-          width:8px;
-          height:8px;
-          border-radius:50%;
-          background:var(--green);
-          box-shadow:0 0 10px rgba(112,180,134,.55);
-        }
-
+        h1 { margin:0; font-size:21px; letter-spacing:-.35px; font-weight:750; }
+        .header-right { display:flex; align-items:center; gap:16px; color:#d5d5da; }
+        .connected { display:flex; align-items:center; gap:7px; font-size:12px; white-space:nowrap; }
+        .dot { width:8px; height:8px; border-radius:50%; background:var(--green); box-shadow:0 0 10px rgba(112,180,134,.55); }
         button {
-          border:1px solid #4a4a52;
-          border-radius:6px;
-          padding:7px 11px;
-          background:#25252a;
-          color:var(--text);
-          cursor:pointer;
-          font:inherit;
+          border:1px solid #4a4a52; border-radius:6px; padding:7px 11px;
+          background:#25252a; color:var(--text); cursor:pointer; font:inherit;
         }
-
         button:hover { background:#35353c; }
-
         main { padding: 12px 17px 10px; }
-
         .layout {
           display:grid;
           grid-template-columns:minmax(0,1.04fr) minmax(0,1fr);
-          grid-template-areas:
-            "alarms trail"
-            "insights insights"
-            "lower-left activity";
+          grid-template-areas:"alarms trail" "lower-left activity";
           gap:10px;
           align-items:stretch;
         }
-
         .panel {
-          min-width:0;
-          padding:13px 14px 15px;
-          background:var(--panel);
-          border:1px solid #303035;
-          border-radius:3px;
+          min-width:0; padding:13px 14px 15px;
+          background:var(--panel); border:1px solid #303035; border-radius:3px;
         }
-
-        .panel h2 {
-          margin:0 0 12px;
-          font-size:16px;
-          font-weight:650;
-        }
-
-        .alarms {
-          grid-area:alarms;
-          min-height:270px;
-        }
-
-        .trail {
-          grid-area:trail;
-          min-height:270px;
-        }
-
-        .insights {
-          grid-area:insights;
-          min-height:250px;
-        }
-
-        .lower-left {
-          grid-area:lower-left;
-          display:grid;
-          grid-template-columns:minmax(0,1.15fr) minmax(175px,.72fr);
-          gap:10px;
-          min-height:340px;
-        }
-
-        .activity {
-          grid-area:activity;
-          min-height:340px;
-        }
-
-        .subpanel {
-          min-width:0;
-          padding:13px;
-          background:var(--panel);
-          border:1px solid #303035;
-        }
-
-        .subpanel h2 {
-          margin:0 0 12px;
-          font-size:16px;
-        }
-
-        .chart-area {
-          min-height:180px;
-          display:flex;
-          align-items:center;
-          justify-content:center;
-        }
-
-        .legend {
-          display:flex;
-          flex-wrap:wrap;
-          justify-content:center;
-          gap:12px 18px;
-          margin-top:8px;
-          color:#d0d0d4;
-          font-size:11px;
-        }
-
-        .legend span {
-          display:inline-flex;
-          align-items:center;
-          gap:6px;
-        }
-
-        .swatch {
-          width:9px;
-          height:9px;
-          border-radius:50%;
-          display:inline-block;
-        }
-
-        .empty {
-          color:var(--muted);
-          font-size:13px;
-          text-align:center;
-          padding:34px 8px;
-        }
-
-        .bar-list {
-          width:100%;
-          display:grid;
-          gap:13px;
-          padding:8px 2px;
-        }
-
-        .bar-row {
-          display:grid;
-          grid-template-columns:minmax(90px, .8fr) minmax(90px,2fr) 35px;
-          align-items:center;
-          gap:10px;
-        }
-
-        .bar-label {
-          overflow:hidden;
-          text-overflow:ellipsis;
-          white-space:nowrap;
-          color:#d8d8dc;
-          font-size:12px;
-        }
-
-        .bar-track {
-          height:13px;
-          background:#3a3a40;
-          border-radius:2px;
-          overflow:hidden;
-        }
-
-        .bar-fill {
-          height:100%;
-          min-width:0;
-          border-radius:2px;
-        }
-
-        .bar-value {
-          color:#e6e6e9;
-          text-align:right;
-          font-size:12px;
-          font-variant-numeric:tabular-nums;
-        }
-
-        .donut-wrap {
-          display:flex;
-          align-items:center;
-          justify-content:center;
-          gap:22px;
-          min-height:240px;
-          flex-wrap:wrap;
-        }
-
+        .panel h2 { margin:0 0 12px; font-size:16px; font-weight:650; }
+        .alarms { grid-area:alarms; min-height:270px; }
+        .trail { grid-area:trail; min-height:270px; }
+        .lower-left { grid-area:lower-left; display:grid; grid-template-columns:minmax(0,1.15fr) minmax(175px,.72fr); gap:10px; min-height:340px; }
+        .activity { grid-area:activity; min-height:340px; }
+        .subpanel { min-width:0; padding:13px; background:var(--panel); border:1px solid #303035; }
+        .subpanel h2 { margin:0 0 12px; font-size:16px; }
+        .chart-area { min-height:180px; display:flex; align-items:center; justify-content:center; }
+        .legend { display:flex; flex-wrap:wrap; justify-content:center; gap:12px 18px; margin-top:8px; color:#d0d0d4; font-size:11px; }
+        .legend span { display:inline-flex; align-items:center; gap:6px; }
+        .swatch { width:9px; height:9px; border-radius:50%; display:inline-block; }
+        .empty { color:var(--muted); font-size:13px; text-align:center; padding:34px 8px; }
+        .bar-list { width:100%; display:grid; gap:13px; padding:8px 2px; }
+        .bar-row { display:grid; grid-template-columns:minmax(90px, .8fr) minmax(90px,2fr) 35px; align-items:center; gap:10px; }
+        .bar-label { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#d8d8dc; font-size:12px; }
+        .bar-track { height:13px; background:#3a3a40; border-radius:2px; overflow:hidden; }
+        .bar-fill { height:100%; min-width:0; border-radius:2px; }
+        .bar-value { color:#e6e6e9; text-align:right; font-size:12px; font-variant-numeric:tabular-nums; }
+        .donut-wrap { display:flex; align-items:center; justify-content:center; gap:22px; min-height:240px; flex-wrap:wrap; }
         .donut {
-          width:178px;
-          height:178px;
-          flex:0 0 auto;
-          border-radius:50%;
-          position:relative;
+          width:178px; height:178px; flex:0 0 auto; border-radius:50%; position:relative;
           background:conic-gradient(#70b486 0deg 0deg,#df626b 0deg 0deg,#ee9b35 0deg 0deg,#5598e8 0deg 360deg);
         }
-
-        .donut:after {
-          content:"";
-          position:absolute;
-          inset:35px;
-          border-radius:50%;
-          background:var(--panel);
-        }
-
-        .donut-center {
-          position:absolute;
-          inset:0;
-          z-index:1;
-          display:flex;
-          flex-direction:column;
-          align-items:center;
-          justify-content:center;
-          pointer-events:none;
-        }
-
+        .donut:after { content:""; position:absolute; inset:35px; border-radius:50%; background:var(--panel); }
+        .donut-center { position:absolute; inset:0; z-index:1; display:flex; flex-direction:column; align-items:center; justify-content:center; pointer-events:none; }
         .donut-center strong { font-size:27px; }
-
-        .donut-center small {
-          color:var(--muted);
-          font-size:11px;
-        }
-
-        .donut-legend {
-          display:grid;
-          gap:9px;
-          font-size:11px;
-          color:#d7d7db;
-        }
-
-        .donut-legend div {
-          display:flex;
-          align-items:center;
-          gap:7px;
-        }
-
-        .notes {
-          display:flex;
-          flex-direction:column;
-          gap:13px;
-        }
-
-        .note {
-          color:#d1d1d5;
-          font-size:12px;
-          line-height:1.45;
-        }
-
-        .note strong {
-          display:block;
-          color:#f0f0f2;
-          margin-bottom:3px;
-        }
-
-        .note-icon {
-          color:#f2bd43;
-          margin-right:5px;
-        }
-
+        .donut-center small { color:var(--muted); font-size:11px; }
+        .donut-legend { display:grid; gap:9px; font-size:11px; color:#d7d7db; }
+        .donut-legend div { display:flex; align-items:center; gap:7px; }
+        .notes { display:flex; flex-direction:column; gap:13px; }
+        .note { color:#d1d1d5; font-size:12px; line-height:1.45; }
+        .note strong { display:block; color:#f0f0f2; margin-bottom:3px; }
+        .note-icon { color:#f2bd43; margin-right:5px; }
         .table-wrap { overflow:auto; }
-
-        table {
-          width:100%;
-          border-collapse:collapse;
-          min-width:410px;
-        }
-
-        th,td {
-          padding:10px 8px;
-          border-bottom:1px solid var(--line);
-          text-align:left;
-          font-size:11px;
-          vertical-align:top;
-        }
-
-        th {
-          color:#aaaab1;
-          font-weight:650;
-          white-space:nowrap;
-        }
-
+        table { width:100%; border-collapse:collapse; min-width:410px; }
+        th,td { padding:10px 8px; border-bottom:1px solid var(--line); text-align:left; font-size:11px; vertical-align:top; }
+        th { color:#aaaab1; font-weight:650; white-space:nowrap; }
         td { color:#dedee2; }
-
-        .pill {
-          display:inline-block;
-          padding:3px 7px;
-          border-radius:20px;
-          font-size:10px;
-          font-weight:700;
-          background:#414149;
-          white-space:nowrap;
-        }
-
-        .ALARM,.NON_COMPLIANT {
-          color:#ffadb3;
-          background:#512b32;
-        }
-
-        .OK,.COMPLIANT {
-          color:#9ce0b0;
-          background:#244633;
-        }
-
-        .INSUFFICIENT_DATA,.NOT_APPLICABLE {
-          color:#f3cb85;
-          background:#4b3d24;
-        }
-
-        .START {
-          color:#f3cb85;
-          background:#4b3d24;
-        }
-
-        .END {
-          color:#9ce0b0;
-          background:#244633;
-        }
-
-        .footer {
-          display:flex;
-          justify-content:space-between;
-          gap:12px;
-          padding:15px 4px 5px;
-          color:#9999a1;
-          font-size:10px;
-        }
-
-        .footer-left {
-          display:flex;
-          align-items:center;
-          gap:7px;
-        }
-
-        .footer .dot {
-          width:7px;
-          height:7px;
-        }
-
-        .error {
-          color:#ffabb2;
-          font-size:12px;
-          white-space:pre-wrap;
-          padding:0 4px;
-        }
-
+        .pill { display:inline-block; padding:3px 7px; border-radius:20px; font-size:10px; font-weight:700; background:#414149; white-space:nowrap; }
+        .ALARM,.NON_COMPLIANT { color:#ffadb3; background:#512b32; }
+        .OK,.COMPLIANT { color:#9ce0b0; background:#244633; }
+        .INSUFFICIENT_DATA,.NOT_APPLICABLE { color:#f3cb85; background:#4b3d24; }
+        .footer { display:flex; justify-content:space-between; gap:12px; padding:15px 4px 5px; color:#9999a1; font-size:10px; }
+        .footer-left { display:flex; align-items:center; gap:7px; }
+        .footer .dot { width:7px; height:7px; }
+        .error { color:#ffabb2; font-size:12px; white-space:pre-wrap; padding:0 4px; }
         @media(max-width:900px) {
           body { padding:12px; }
-
-          .layout {
-            grid-template-columns:1fr;
-            grid-template-areas:
-              "alarms"
-              "trail"
-              "insights"
-              "lower-left"
-              "activity";
-          }
-
+          .layout { grid-template-columns:1fr; grid-template-areas:"alarms" "trail" "lower-left" "activity"; }
           .lower-left { min-height:unset; }
         }
-
         @media(max-width:560px) {
           body { padding:0; }
-
-          .dashboard {
-            min-height:100vh;
-            border-radius:0;
-          }
-
-          header {
-            padding:13px;
-            align-items:flex-start;
-          }
-
+          .dashboard { min-height:100vh; border-radius:0; }
+          header { padding:13px; align-items:flex-start; }
           h1 { font-size:16px; }
-
-          .header-right {
-            flex-direction:column;
-            align-items:flex-end;
-            gap:7px;
-          }
-
+          .header-right { flex-direction:column; align-items:flex-end; gap:7px; }
           main { padding:9px; }
-
           .lower-left { grid-template-columns:1fr; }
-
           .donut-wrap { gap:14px; }
-
           .footer { flex-direction:column; }
         }
       </style>
     </head>
-
     <body>
       <div class="dashboard">
-
         <header>
-          <div class="brand">
-            <span class="brand-mark"></span>
-            <h1>AWS Security Monitoring Dashboard</h1>
-          </div>
-
+          <div class="brand"><span class="brand-mark"></span><h1>AWS Security Monitoring Dashboard</h1></div>
           <div class="header-right">
-            <div class="connected">
-              <span class="dot"></span>
-              <span id="connection">Connecting to AWS</span>
-            </div>
-
+            <div class="connected"><span class="dot"></span><span id="connection">Connecting to AWS</span></div>
             <button type="button" onclick="loadData()">Refresh</button>
           </div>
         </header>
-
         <main>
-
           <div class="layout">
-
             <section class="panel alarms">
               <h2>CloudWatch Alarm Breakdown</h2>
-              <div id="alarmChart" class="chart-area">
-                <div class="empty">Loading alarm data…</div>
-              </div>
+              <div id="alarmChart" class="chart-area"><div class="empty">Loading alarm data…</div></div>
               <div id="alarmLegend" class="legend"></div>
             </section>
-
             <section class="panel trail">
               <h2>CloudTrail Events by Source</h2>
-              <div id="sourceChart" class="chart-area">
-                <div class="empty">Loading CloudTrail data…</div>
-              </div>
+              <div id="sourceChart" class="chart-area"><div class="empty">Loading CloudTrail data…</div></div>
             </section>
-
-            <!-- CloudTrail Insights Section -->
-            <section class="panel insights">
-              <h2>CloudTrail Insights Events</h2>
-
-              <div class="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Insight Type</th>
-                      <th>State</th>
-                      <th>Event</th>
-                      <th>Source</th>
-                      <th>Time</th>
-                      <th>Context</th>
-                    </tr>
-                  </thead>
-
-                  <tbody id="insightRows">
-                    <tr>
-                      <td colspan="6">Loading Insights...</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </section>
-
             <div class="lower-left">
-
               <section class="subpanel">
                 <h2>AWS Config Compliance</h2>
-
-                <div id="complianceChart" class="donut-wrap">
-                  <div class="empty">Loading compliance data…</div>
-                </div>
+                <div id="complianceChart" class="donut-wrap"><div class="empty">Loading compliance data…</div></div>
               </section>
-
               <section class="subpanel notes">
                 <h2>Notes</h2>
-
-                <div class="note">
-                  <strong>
-                    <span class="note-icon">⚠</span>
-                    Monitoring status
-                  </strong>
-                  <span id="monitoringNote">
-                    Waiting for the first AWS API response.
-                  </span>
-                </div>
-
-                <div class="note">
-                  <strong>
-                    <span class="note-icon">◆</span>
-                    Data sources
-                  </strong>
-                  CloudWatch alarms, CloudTrail management events,
-                  CloudTrail Insights, and AWS Config compliance rules.
-                </div>
-
-                <div class="note">
-                  <strong>
-                    <span class="note-icon">◷</span>
-                    Refresh interval
-                  </strong>
-                  Dashboard data refreshes automatically every 60 seconds.
-                </div>
-
-                <div class="note">
-                  <strong>
-                    <span class="note-icon">ℹ</span>
-                    Region
-                  </strong>
-                  <span id="region">—</span>
-                </div>
+                <div class="note"><strong><span class="note-icon">⚠</span>Monitoring status</strong><span id="monitoringNote">Waiting for the first AWS API response.</span></div>
+                <div class="note"><strong><span class="note-icon">◆</span>Data sources</strong>CloudWatch alarms, CloudTrail management events, and AWS Config compliance rules.</div>
+                <div class="note"><strong><span class="note-icon">◷</span>Refresh interval</strong>Dashboard data refreshes automatically every 60 seconds.</div>
+                <div class="note"><strong><span class="note-icon">ℹ</span>Region</strong><span id="region">—</span></div>
               </section>
-
             </div>
-
             <section class="panel activity">
               <h2>Recent CloudTrail Activity</h2>
-
               <div class="table-wrap">
                 <table>
-                  <thead>
-                    <tr>
-                      <th>Event</th>
-                      <th>Source</th>
-                      <th>Time</th>
-                    </tr>
-                  </thead>
-
-                  <tbody id="eventRows">
-                    <tr>
-                      <td colspan="3">Loading events…</td>
-                    </tr>
-                  </tbody>
+                  <thead><tr><th>Event</th><th>Source</th><th>Time</th></tr></thead>
+                  <tbody id="eventRows"><tr><td colspan="3">Loading events…</td></tr></tbody>
                 </table>
               </div>
             </section>
-
           </div>
-
           <p id="errors" class="error"></p>
-
           <div class="footer">
-            <div class="footer-left">
-              <span class="dot"></span>
-              <span id="footerStatus">Connecting</span>
-            </div>
-
-            <span>
-              Read-only AWS security view · Auto-refresh every 60 seconds ·
-              <span id="updated">Not refreshed yet</span>
-            </span>
+            <div class="footer-left"><span class="dot"></span><span id="footerStatus">Connecting</span></div>
+            <span>Read-only AWS security view · Auto-refresh every 60 seconds · <span id="updated">Not refreshed yet</span></span>
           </div>
-
         </main>
       </div>
-
       <script>
-        const COLORS = {
-          OK:'#70b486',
-          ALARM:'#df626b',
-          INSUFFICIENT_DATA:'#ee9b35',
-          COMPLIANT:'#70b486',
-          NON_COMPLIANT:'#df626b',
-          NOT_APPLICABLE:'#5598e8',
-          UNKNOWN:'#88888f'
-        };
-
-        const esc = value => String(value ?? '').replace(
-          /[&<>"']/g,
-          c => ({
-            '&':'&amp;',
-            '<':'&lt;',
-            '>':'&gt;',
-            '"':'&quot;',
-            "'":'&#39;'
-          }[c])
-        );
-
-        const fmtTime = value =>
-          value ? new Date(value).toLocaleString() : '—';
-
-        // ----------------------------------------------------
-        // CloudWatch Alarm Chart
-        // ----------------------------------------------------
+        const COLORS = { OK:'#70b486', ALARM:'#df626b', INSUFFICIENT_DATA:'#ee9b35', COMPLIANT:'#70b486', NON_COMPLIANT:'#df626b', NOT_APPLICABLE:'#5598e8', UNKNOWN:'#88888f' };
+        const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+        const fmtTime = value => value ? new Date(value).toLocaleString() : '—';
 
         function renderAlarmChart(alarms) {
           const states = ['OK','ALARM','INSUFFICIENT_DATA'];
-
-          const counts = Object.fromEntries(
-            states.map(s => [
-              s,
-              alarms.filter(a => a.state === s).length
-            ])
-          );
-
+          const counts = Object.fromEntries(states.map(s => [s, alarms.filter(a => a.state === s).length]));
           const total = alarms.length;
           const chart = document.getElementById('alarmChart');
           const legend = document.getElementById('alarmLegend');
-
           if (!total) {
-            chart.innerHTML =
-              '<div class="empty">No CloudWatch metric alarms were returned.</div>';
+            chart.innerHTML = '<div class="empty">No CloudWatch metric alarms were returned.</div>';
             legend.innerHTML = '';
             return;
           }
-
           const segments = states.map(state => {
             const width = counts[state] / total * 100;
-
-            return `<div style="width:$${width}%;background:$${COLORS[state]}"
-              title="$${state}: $${counts[state]}"></div>`;
+            return `<div style="width:$${width}%;background:$${COLORS[state]}" title="$${state}: $${counts[state]}"></div>`;
           }).join('');
-
-          chart.innerHTML = `
-            <div style="width:100%;padding:20px 8px">
-              <div style="display:flex;height:35px;width:100%;overflow:hidden;border-radius:3px;background:#3a3a40">
-                $${segments}
-              </div>
-
-              <div style="display:flex;justify-content:space-between;margin-top:14px;color:#aaaab1;font-size:11px">
-                <span>0</span>
-                <span>$${total} total alarms</span>
-              </div>
-
-              <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:23px">
-                $${states.map(s => `
-                  <div style="text-align:center">
-                    <strong style="display:block;font-size:25px;color:$${COLORS[s]}">
-                      $${counts[s]}
-                    </strong>
-                    <small style="color:#b8b8be">
-                      $${s.replace('_',' ')}
-                    </small>
-                  </div>
-                `).join('')}
-              </div>
-            </div>
-          `;
-
-          legend.innerHTML = states.map(s => `
-            <span>
-              <i class="swatch" style="background:$${COLORS[s]}"></i>
-              $${s.replace('_',' ')}
-            </span>
-          `).join('');
+          chart.innerHTML = `<div style="width:100%;padding:20px 8px"><div style="display:flex;height:35px;width:100%;overflow:hidden;border-radius:3px;background:#3a3a40">$${segments}</div><div style="display:flex;justify-content:space-between;margin-top:14px;color:#aaaab1;font-size:11px"><span>0</span><span>$${total} total alarms</span></div><div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:23px">$${states.map(s => `<div style="text-align:center"><strong style="display:block;font-size:25px;color:$${COLORS[s]}">$${counts[s]}</strong><small style="color:#b8b8be">$${s.replace('_',' ')}</small></div>`).join('')}</div></div>`;
+          legend.innerHTML = states.map(s => `<span><i class="swatch" style="background:$${COLORS[s]}"></i>$${s.replace('_',' ')}</span>`).join('');
         }
-
-        // ----------------------------------------------------
-        // CloudTrail Events by Source
-        // ----------------------------------------------------
 
         function renderSourceChart(events) {
           const counts = {};
-
-          events.forEach(e => {
-            const key = e.source || 'Unknown';
-            counts[key] = (counts[key] || 0) + 1;
-          });
-
-          const rows = Object.entries(counts)
-            .sort((a,b) => b[1]-a[1])
-            .slice(0,6);
-
+          events.forEach(e => { const key = e.source || 'Unknown'; counts[key] = (counts[key] || 0) + 1; });
+          const rows = Object.entries(counts).sort((a,b) => b[1]-a[1]).slice(0,6);
           const chart = document.getElementById('sourceChart');
-
-          if (!rows.length) {
-            chart.innerHTML =
-              '<div class="empty">No recent CloudTrail events were returned.</div>';
-            return;
-          }
-
+          if (!rows.length) { chart.innerHTML = '<div class="empty">No recent CloudTrail events were returned.</div>'; return; }
           const max = Math.max(...rows.map(x => x[1]), 1);
-
-          chart.innerHTML = `
-            <div class="bar-list">
-              $${rows.map(([name,count],i) => `
-                <div class="bar-row">
-                  <span class="bar-label" title="$${esc(name)}">
-                    $${esc(name)}
-                  </span>
-
-                  <div class="bar-track">
-                    <div class="bar-fill"
-                      style="width:$${count/max*100}%;background:$${[
-                        '#5598e8',
-                        '#70b486',
-                        '#ee9b35',
-                        '#a65aa7',
-                        '#26b7d0',
-                        '#df626b'
-                      ][i]}">
-                    </div>
-                  </div>
-
-                  <span class="bar-value">$${count}</span>
-                </div>
-              `).join('')}
-            </div>
-          `;
+          chart.innerHTML = `<div class="bar-list">$${rows.map(([name,count],i) => `<div class="bar-row"><span class="bar-label" title="$${esc(name)}">$${esc(name)}</span><div class="bar-track"><div class="bar-fill" style="width:$${count/max*100}%;background:$${['#5598e8','#70b486','#ee9b35','#a65aa7','#26b7d0','#df626b'][i]}"></div></div><span class="bar-value">$${count}</span></div>`).join('')}</div>`;
         }
-
-        // ----------------------------------------------------
-        // CloudTrail Insights Events
-        // ----------------------------------------------------
-
-        function renderInsights(insights) {
-          const target = document.getElementById('insightRows');
-
-          if (!insights.length) {
-            target.innerHTML = `
-              <tr>
-                <td colspan="6">
-                  No CloudTrail Insights events returned.
-                </td>
-              </tr>
-            `;
-            return;
-          }
-
-          target.innerHTML = insights.map(item => {
-            const state = String(item.state || 'Unknown').toUpperCase();
-
-            return `
-              <tr>
-                <td>$${esc(item.type)}</td>
-
-                <td>
-                  <span class="pill $${esc(state)}">
-                    $${esc(item.state)}
-                  </span>
-                </td>
-
-                <td>$${esc(item.event)}</td>
-
-                <td>$${esc(item.source)}</td>
-
-                <td>$${esc(fmtTime(item.time))}</td>
-
-                <td title="$${esc(item.context)}">
-                  $${esc(item.context).slice(0,150)}
-                </td>
-              </tr>
-            `;
-          }).join('');
-        }
-
-        // ----------------------------------------------------
-        // AWS Config Compliance
-        // ----------------------------------------------------
 
         function renderComplianceChart(rules) {
-          const states = [
-            'COMPLIANT',
-            'NON_COMPLIANT',
-            'NOT_APPLICABLE',
-            'INSUFFICIENT_DATA'
-          ];
-
-          const counts = Object.fromEntries(
-            states.map(s => [
-              s,
-              rules.filter(r => r.status === s).length
-            ])
-          );
-
+          const states = ['COMPLIANT','NON_COMPLIANT','NOT_APPLICABLE','INSUFFICIENT_DATA'];
+          const counts = Object.fromEntries(states.map(s => [s, rules.filter(r => r.status === s).length]));
           const total = rules.length;
           const target = document.getElementById('complianceChart');
-
-          if (!total) {
-            target.innerHTML =
-              '<div class="empty">No AWS Config compliance rules were returned.</div>';
-            return;
-          }
-
+          if (!total) { target.innerHTML = '<div class="empty">No AWS Config compliance rules were returned.</div>'; return; }
           let cursor = 0;
-
           const stops = states.map(s => {
-            const start = cursor;
-            cursor += counts[s] / total * 100;
-
+            const start = cursor; cursor += counts[s] / total * 100;
             return `$${COLORS[s]} $${start}% $${cursor}%`;
           }).join(',');
-
-          target.innerHTML = `
-            <div class="donut"
-              style="background:conic-gradient($${stops})">
-
-              <div class="donut-center">
-                <strong>$${total}</strong>
-                <small>CONFIG RULES</small>
-              </div>
-            </div>
-
-            <div class="donut-legend">
-              $${states.map(s => `
-                <div>
-                  <i class="swatch" style="background:$${COLORS[s]}"></i>
-                  <span>$${s.replace('_',' ')}</span>
-                  <b style="margin-left:auto">$${counts[s]}</b>
-                </div>
-              `).join('')}
-            </div>
-          `;
+          target.innerHTML = `<div class="donut" style="background:conic-gradient($${stops})"><div class="donut-center"><strong>$${total}</strong><small>CONFIG RULES</small></div></div><div class="donut-legend">$${states.map(s => `<div><i class="swatch" style="background:$${COLORS[s]}"></i><span>$${s.replace('_',' ')}</span><b style="margin-left:auto">$${counts[s]}</b></div>`).join('')}</div>`;
         }
-
-        // ----------------------------------------------------
-        // Load Dashboard Data
-        // ----------------------------------------------------
 
         async function loadData() {
           const connection = document.getElementById('connection');
-
           try {
-            const response = await fetch(
-              '/api/overview',
-              {cache:'no-store'}
-            );
-
-            if (!response.ok) {
-              throw new Error(
-                'Dashboard API returned HTTP ' + response.status
-              );
-            }
-
+            const response = await fetch('/api/overview', {cache:'no-store'});
+            if (!response.ok) throw new Error('Dashboard API returned HTTP ' + response.status);
             const data = await response.json();
-
             renderAlarmChart(data.alarms || []);
-
             renderSourceChart(data.events || []);
-
-            // Display CloudTrail Insights separately.
-            renderInsights(data.insights || []);
-
             renderComplianceChart(data.compliance || []);
-
-            // Normal CloudTrail Events Table.
             const events = data.events || [];
-
-            document.getElementById('eventRows').innerHTML =
-              events.slice(0,12).map(e => `
-                <tr>
-                  <td>$${esc(e.name)}</td>
-                  <td>$${esc(e.source)}</td>
-                  <td>$${esc(fmtTime(e.time))}</td>
-                </tr>
-              `).join('') ||
-              '<tr><td colspan="3">No recent events returned</td></tr>';
-
-            document.getElementById('region').textContent =
-              data.region || '—';
-
-            const alarmCount =
-              (data.counts || {}).alarm || 0;
-
-            const nonCompliant =
-              (data.counts || {}).non_compliant || 0;
-
-            const insightCount =
-              (data.counts || {}).insights || 0;
-
-            let monitoringMessage =
-              `$${alarmCount} alarm(s) in ALARM state, ` +
-              `$${nonCompliant} non-compliant Config rule(s), ` +
-              `and $${insightCount} CloudTrail Insight event(s).`;
-
-            document.getElementById('monitoringNote').textContent =
-              alarmCount || nonCompliant || insightCount
-                ? monitoringMessage
-                : 'No ALARM state, non-compliant Config rules, or Insights events were reported by the returned data.';
-
-            document.getElementById('errors').textContent =
-              (data.errors || []).join(' | ');
-
+            document.getElementById('eventRows').innerHTML = events.slice(0,12).map(e => `<tr><td>$${esc(e.name)}</td><td>$${esc(e.source)}</td><td>$${esc(fmtTime(e.time))}</td></tr>`).join('') || '<tr><td colspan="3">No recent events returned</td></tr>';
+            document.getElementById('region').textContent = data.region || '—';
+            const alarmCount = (data.counts || {}).alarm || 0;
+            const nonCompliant = (data.counts || {}).non_compliant || 0;
+            document.getElementById('monitoringNote').textContent = alarmCount || nonCompliant ? `$${alarmCount} alarm(s) in ALARM state and $${nonCompliant} non-compliant Config rule(s) require review.` : 'No ALARM state or non-compliant Config rules were reported by the returned data.';
+            document.getElementById('errors').textContent = (data.errors || []).join(' | ');
             connection.textContent = 'Connected to AWS APIs';
-
-            document.getElementById('footerStatus').textContent =
-              'Connected';
-
-            document.getElementById('updated').textContent =
-              'Last refreshed ' + new Date().toLocaleTimeString();
-
+            document.getElementById('footerStatus').textContent = 'Connected';
+            document.getElementById('updated').textContent = 'Last refreshed ' + new Date().toLocaleTimeString();
           } catch (error) {
             connection.textContent = 'API unavailable';
-
-            document.getElementById('footerStatus').textContent =
-              'Connection issue';
-
-            document.getElementById('errors').textContent =
-              'Unable to load dashboard data: ' + error.message;
+            document.getElementById('footerStatus').textContent = 'Connection issue';
+            document.getElementById('errors').textContent = 'Unable to load dashboard data: ' + error.message;
           }
         }
-
         loadData();
-
         setInterval(loadData, 60000);
       </script>
     </body>
@@ -1422,7 +641,6 @@ resource "aws_instance" "application" {
     systemctl restart nginx
   USERDATA
   )
-
   metadata_options {
     http_endpoint               = "enabled"
     http_tokens                 = "required"
@@ -1450,14 +668,13 @@ resource "aws_instance" "application" {
 }
 
 resource "aws_lb_target_group_attachment" "application" {
-  count            = var.enable_application_stack ? length(aws_instance.application) : 0
+  count            = length(aws_instance.application)
   target_group_arn = aws_lb_target_group.application[0].arn
   target_id        = aws_instance.application[count.index].id
   port             = 80
 }
 
-# HTTP forwards in a lab without a certificate;
-# otherwise it redirects to HTTPS.
+# HTTP forwards in a lab without a certificate; otherwise it redirects to HTTPS.
 resource "aws_lb_listener" "http_forward" {
   count             = var.enable_application_stack && var.alb_certificate_arn == "" ? 1 : 0
   load_balancer_arn = aws_lb.application[0].arn

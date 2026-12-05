@@ -1,45 +1,54 @@
-
 aws_region   = "us-east-1"
 project_name = "aws-threat-detection"
 environment  = "lab"
 
-# Week 1 - Logging and Monitoring
-enable_cloudtrail_s3_data_events = false
-enable_aws_config                = false
-enable_vpc_flow_logs              = false
-enable_s3_server_access_logging   = false
+# Enable the full monitoring, detection, logging, and response lab.
+enable_cloudtrail_s3_data_events = true
+enable_aws_config                = true
 
-# Week 2 - Threat Detection
 enable_week2_guardduty   = false
 enable_week2_securityhub = false
 enable_week2_detective   = false
 enable_week2_inspector   = false
 enable_week2_macie       = false
 
-# Week 3 - Forensics Lab
-enable_week3_lab_ec2              = false
+enable_vpc_flow_logs            = true
+enable_s3_server_access_logging = true
+
+enable_week3_lab_ec2              = true
 enable_week3_forensic_workstation = false
-week3_subnet_id                   = ""
 
-# Week 4 - Notifications
-alert_emails = []
+week3_subnet_id = ""
 
-# Logging Retention
+alert_email = "you@example.com"
+
 log_retention_days        = 30
 cloudwatch_retention_days = 7
 elb_logs_prefix           = "alb"
 
-# VPC Network
-vpc_cidr             = "10.0.0.0/16"
-availability_zones  = ["us-east-1a", "us-east-1b"]
-public_subnet_cidrs  = ["10.0.1.0/24", "10.0.2.0/24"]
-private_subnet_cidrs = ["10.0.11.0/24", "10.0.12.0/24"]
+# VPC network configuration
+vpc_cidr = "10.0.0.0/16"
 
-# NAT Gateway - Disabled to control costs
-enable_nat_gateway = false
+availability_zones = [
+  "us-east-1a",
+  "us-east-1b"
+]
 
-# Application Stack - Disabled by default
-enable_application_stack  = false
-alb_ingress_cidrs         = ["YOUR_PUBLIC_IP/32"]
+public_subnet_cidrs = [
+  "10.0.1.0/24",
+  "10.0.2.0/24"
+]
+
+private_subnet_cidrs = [
+  "10.0.11.0/24",
+  "10.0.12.0/24"
+]
+
+# Public ALB. HTTP is enabled until an ACM certificate ARN is supplied.
+enable_application_stack  = true
+alb_ingress_cidrs         = ["0.0.0.0/0"]
 alb_certificate_arn       = ""
 application_instance_type = "t3.micro"
+
+# Private EC2 instances require outbound access to AWS services and package repositories.
+enable_nat_gateway = true

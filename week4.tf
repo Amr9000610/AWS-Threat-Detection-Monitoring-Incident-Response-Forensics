@@ -299,10 +299,10 @@ resource "aws_sns_topic_policy" "week4_approval" {
 }
 
 resource "aws_sns_topic_subscription" "week4_approval_email" {
-  for_each  = toset(var.alert_emails)
+  count     = var.alert_email == "" ? 0 : 1
   topic_arn = aws_sns_topic.week4_approval.arn
   protocol  = "email"
-  endpoint  = each.value
+  endpoint  = var.alert_email
 }
 
 resource "aws_ssm_document" "week4_approval" {

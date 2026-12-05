@@ -29,8 +29,8 @@ resource "aws_sns_topic_policy" "security_alerts" {
   policy = data.aws_iam_policy_document.sns_cloudwatch_publish.json
 }
 resource "aws_sns_topic_subscription" "security_alerts_email" {
-  for_each  = toset(var.alert_emails)
+  count     = var.alert_email == "" ? 0 : 1
   topic_arn = aws_sns_topic.security_alerts.arn
   protocol  = "email"
-  endpoint  = each.value
+  endpoint  = var.alert_email
 }
