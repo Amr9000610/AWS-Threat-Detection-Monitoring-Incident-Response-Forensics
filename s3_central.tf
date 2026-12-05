@@ -1,6 +1,6 @@
 resource "aws_s3_bucket" "central_logs" {
   bucket        = local.central_logs_bucket_name
-  force_destroy = true
+  force_destroy = false
 }
 
 resource "aws_s3_bucket_public_access_block" "central_logs" {

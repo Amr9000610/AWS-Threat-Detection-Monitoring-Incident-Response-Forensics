@@ -1,44 +1,13 @@
-
-# Terraform working directory
 .terraform/
-
-# Terraform state files
 *.tfstate
 *.tfstate.*
-*.tfplan
-*.tfstate.backup
-
-# Terraform crash logs
+*.tfvars
+!*.tfvars.example
 crash.log
 crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
 
-# Terraform variable files (may contain sensitive values)
-*.tfvars
-*.tfvars.json
-
-# Keep safe example templates
-!*.tfvars.example
-
-# Local AWS credentials and configuration
-.aws/
-.aws/credentials
-.aws/config
-# Environment variables and secrets
-.env
-.env.*
-!.env.example
-
-# Private keys
-*.pem
-*.key
-
-# Editor and operating system files
-.vscode/
-.idea/
-.DS_Store
-Thumbs.db
-
-# Generated Lambda deployment package
 week4_incident_handler.zip
-# Nested old project folder - do not upload
-AWS-Threat-Detection-Monitoring-Incident-Response-Forensics-ready/

@@ -22,6 +22,7 @@ variable "environment" {
   default     = "lab"
 }
 
+
 variable "week3_subnet_id" {
   description = "Optional custom subnet ID for Week 3 EC2 instances."
   type        = string
@@ -36,17 +37,14 @@ variable "week3_subnet_id" {
   }
 }
 
-variable "alert_emails" {
-  description = "List of notification email recipients. Empty list disables email subscriptions."
-  type        = list(string)
-  default     = []
+variable "alert_email" {
+  description = "Optional notification email. Empty disables email subscription."
+  type        = string
+  default     = ""
 
   validation {
-    condition = alltrue([
-      for email in var.alert_emails :
-      can(regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$", email))
-    ])
-    error_message = "Every alert_emails entry must be a valid email address."
+    condition     = var.alert_email == "" || can(regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$", var.alert_email))
+    error_message = "alert_email must be a valid email address or empty."
   }
 }
 
@@ -62,7 +60,7 @@ variable "log_retention_days" {
 }
 
 variable "cloudwatch_retention_days" {
-  description = "CloudWatch log retention days."
+  description = "CloudWatch retention days."
   type        = number
   default     = 7
 
@@ -189,6 +187,8 @@ variable "private_subnet_cidrs" {
   }
 }
 
+
+
 variable "enable_application_stack" {
   description = "Create a public Application Load Balancer and a private sample web EC2 target. This incurs AWS charges."
   type        = bool
@@ -225,6 +225,8 @@ variable "application_instance_type" {
   type        = string
   default     = "t3.micro"
 }
+
+
 
 variable "enable_nat_gateway" {
   description = "Create one NAT Gateway for private subnet outbound access. NAT Gateway hourly and data processing charges apply."

@@ -1,14 +1,11 @@
-
 resource "aws_iam_role" "cloudtrail_to_cloudwatch" {
   name = "${var.project_name}-cloudtrail-cw-role"
-
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
       Effect    = "Allow"
       Principal = { Service = "cloudtrail.amazonaws.com" }
       Action    = "sts:AssumeRole"
-
       Condition = {
         StringEquals = {
           "aws:SourceAccount" = local.account_id
@@ -20,11 +17,9 @@ resource "aws_iam_role" "cloudtrail_to_cloudwatch" {
     }]
   })
 }
-
 resource "aws_iam_role_policy" "cloudtrail_to_cloudwatch" {
   name = "${var.project_name}-cloudtrail-cw-policy"
   role = aws_iam_role.cloudtrail_to_cloudwatch.id
-
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -34,7 +29,6 @@ resource "aws_iam_role_policy" "cloudtrail_to_cloudwatch" {
     }]
   })
 }
-
 resource "aws_cloudtrail" "account_trail" {
   name                          = "${var.project_name}-account-trail"
   s3_bucket_name                = aws_s3_bucket.central_logs.id
@@ -49,7 +43,6 @@ resource "aws_cloudtrail" "account_trail" {
 
   advanced_event_selector {
     name = "All management events"
-
     field_selector {
       field  = "eventCategory"
       equals = ["Management"]
@@ -66,12 +59,10 @@ resource "aws_cloudtrail" "account_trail" {
         field  = "eventCategory"
         equals = ["Data"]
       }
-
       field_selector {
         field  = "resources.type"
         equals = ["AWS::S3::Object"]
       }
-
       field_selector {
         field = "resources.ARN"
         starts_with = [
@@ -81,15 +72,6 @@ resource "aws_cloudtrail" "account_trail" {
         ]
       }
     }
-  }
-
-  # CloudTrail Insights
-  insight_selector {
-    insight_type = "ApiCallRateInsight"
-  }
-
-  insight_selector {
-    insight_type = "ApiErrorRateInsight"
   }
 
   depends_on = [
