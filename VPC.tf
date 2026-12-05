@@ -46,7 +46,36 @@ resource "aws_subnet" "private" {
     Type        = "Private"
   }
 }
+# 3.5 Dedicated Incident Response Quarantine Subnet
+resource "aws_subnet" "quarantine" {
+  vpc_id                  = aws_vpc.main.id
+  cidr_block              = var.quarantine_subnet_cidr
+  availability_zone       = var.availability_zones[0]
+  map_public_ip_on_launch = false
 
+  tags = {
+    Name        = "${var.project_name}-quarantine-subnet"
+    Environment = var.environment
+    Type        = "Quarantine"
+    Purpose     = "incident-response-isolation"
+  }
+}
+
+# Dedicated route table with no Internet or NAT route
+resource "aws_route_table" "quarantine" {
+  vpc_id = aws_vpc.main.id
+
+  tags = {
+    Name        = "${var.project_name}-quarantine-rt"
+    Environment = var.environment
+    Purpose     = "isolated-quarantine-network"
+  }
+}
+
+resource "aws_route_table_association" "quarantine" {
+  subnet_id      = aws_subnet.quarantine.id
+  route_table_id = aws_route_table.quarantine.id
+}
 # 4. Internet Gateway
 resource "aws_internet_gateway" "main" {
   vpc_id = aws_vpc.main.id
@@ -190,4 +219,8 @@ output "application_security_group_id" {
 output "nat_gateway_id" {
   description = "ID of the NAT Gateway"
   value       = try(aws_nat_gateway.main[0].id, null)
+}
+output "quarantine_subnet_id" {
+  description = "Dedicated isolated subnet for incident response quarantine."
+  value       = aws_subnet.quarantine.id
 }

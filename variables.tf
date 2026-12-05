@@ -188,7 +188,16 @@ variable "private_subnet_cidrs" {
     error_message = "Every private_subnet_cidrs value must be a valid IPv4 CIDR block."
   }
 }
+variable "quarantine_subnet_cidr" {
+  description = "Dedicated CIDR block for the isolated incident response quarantine subnet."
+  type        = string
+  default     = "10.0.21.0/24"
 
+  validation {
+    condition     = can(cidrnetmask(var.quarantine_subnet_cidr))
+    error_message = "quarantine_subnet_cidr must be a valid IPv4 CIDR block."
+  }
+}
 variable "enable_application_stack" {
   description = "Create a public Application Load Balancer and a private sample web EC2 target. This incurs AWS charges."
   type        = bool
