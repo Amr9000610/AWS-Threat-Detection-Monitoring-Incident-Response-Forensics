@@ -56,7 +56,7 @@ locals {
 
 resource "aws_security_group" "week3_lab_ec2" {
   name                   = "${var.project_name}-ir-lab-ec2-sg"
-  description            = "Lab SG for simulated compromised EC2 instance (SSM outbound only)"
+  description = "Lab SG for simulated compromised EC2 instance (SSM outbound only)"
   vpc_id                 = local.week3_vpc_id
   revoke_rules_on_delete = true
 
@@ -904,6 +904,7 @@ def api_response(code, body):
     }
 
 
+
 def html_response(code, html):
     return {
         "statusCode": code,
@@ -912,7 +913,15 @@ def html_response(code, html):
             "cache-control": "no-store, no-cache, must-revalidate",
             "pragma": "no-cache",
             "x-content-type-options": "nosniff",
-            "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+            "content-security-policy": (
+                "default-src 'none'; "
+                "connect-src 'self'; "
+                "style-src 'unsafe-inline'; "
+                "script-src 'unsafe-inline'; "
+                "form-action 'self'; "
+                "base-uri 'none'; "
+                "frame-ancestors 'none'"
+            )
         },
         "body": html
     }
@@ -964,43 +973,19 @@ def open_incident(kind, resource_id, reason, details, dedupe):
 
             TABLE.update_item(
                 Key={"incident_id": incident_id},
-                UpdateExpression=(
-                    "SET last_seen=:t, "
-                    "approval_token_hash=:token_hash, "
-                    "approval_token_expires=:token_expires "
-                    "ADD event_count :one"
-                ),
+                UpdateExpression="SET last_seen=:t ADD event_count :one",
                 ConditionExpression="#s = :pending",
                 ExpressionAttributeNames={"#s": "status"},
                 ExpressionAttributeValues={
                     ":t": now,
                     ":one": 1,
-                    ":pending": "PENDING_APPROVAL",
-                    ":token_hash": approval_token_hash,
-                    ":token_expires": approval_token_expires
+                    ":pending": "PENDING_APPROVAL"
                 }
             )
 
         except ClientError as exc:
             print("Existing incident update skipped:", str(exc))
-            return incident_id
 
-        SNS.publish(
-            TopicArn=os.environ["APPROVAL_TOPIC_ARN"],
-            Subject="AWS incident requires approval",
-            Message=(
-                f"Incident: {incident_id}\n"
-                f"Type: {kind}\n"
-                f"Resource: {resource_id}\n"
-                f"Reason: {reason}\n"
-                f"Details: {json.dumps(details, default=str)}\n\n"
-                "No containment has been performed.\n"
-                f"Review and approve/reject (valid for 24 hours):\n"
-                f"{os.environ['APPROVAL_BASE_URL']}/incidents/{incident_id}?token={approval_token}"
-            )
-        )
-
-        print("Existing pending incident notification retried:", incident_id)
         return incident_id
 
     SNS.publish(
@@ -1948,15 +1933,15 @@ resource "aws_lambda_function" "week3_ir_containment" {
 
   environment {
     variables = {
-      INCIDENT_TABLE    = aws_dynamodb_table.week3_incidents.name
-      PROJECT_VPC_ID    = aws_vpc.main.id
-      PROJECT_EC2_IDS   = jsonencode(local.week3_project_ec2_ids)
-      PROJECT_BUCKETS   = jsonencode(local.week3_project_bucket_names)
-      ISOLATION_SG_ID   = aws_security_group.week3_ir_isolation.id
-      ACCOUNT_ID        = local.account_id
-      PROJECT_NAME      = var.project_name
-      ENVIRONMENT       = var.environment
-      IAM_LAB_USER_NAME = aws_iam_user.week3_sim_user.name
+      INCIDENT_TABLE     = aws_dynamodb_table.week3_incidents.name
+      PROJECT_VPC_ID     = aws_vpc.main.id
+      PROJECT_EC2_IDS    = jsonencode(local.week3_project_ec2_ids)
+      PROJECT_BUCKETS    = jsonencode(local.week3_project_bucket_names)
+      ISOLATION_SG_ID    = aws_security_group.week3_ir_isolation.id
+      ACCOUNT_ID         = local.account_id
+      PROJECT_NAME       = var.project_name
+      ENVIRONMENT        = var.environment
+      IAM_LAB_USER_NAME  = aws_iam_user.week3_sim_user.name
     }
   }
 
